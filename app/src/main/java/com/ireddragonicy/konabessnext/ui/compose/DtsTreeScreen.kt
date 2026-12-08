@@ -1,8 +1,6 @@
 package com.ireddragonicy.konabessnext.ui.compose
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,7 +25,6 @@ fun DtsTreeScreen(
     rootNode: DtsNode?,
     flattenedList: List<TreeItem>,
     modifier: Modifier = Modifier,
-    listState: LazyListState = rememberLazyListState(),
     searchQuery: String = "",
     searchMatches: List<DeepMatch> = emptyList(),
     searchMatchIndex: Int = -1,
@@ -132,6 +129,21 @@ fun DtsTreeScreen(
         )
     }
 
+    class TreeViewCache {
+        var lastSurface = 0
+        var lastPrimary = 0
+        var lastOnSurface = 0
+        var lastOnSurfaceVariant = 0
+        var lastDivider = 0
+        var lastActiveHighlight = 0
+        var lastPassiveHighlight = 0
+        var lastFlattened: List<TreeItem>? = null
+        var lastMatches: List<DeepMatch>? = null
+        var lastActiveMatchId: String? = null
+        var lastForceDraw = -1
+    }
+    val viewCache = remember { TreeViewCache() }
+
     // --- Canvas Tree View ---
     AndroidView(
         modifier = modifier,
@@ -146,6 +158,13 @@ fun DtsTreeScreen(
                     activeHighlight = activeHighlight,
                     passiveHighlight = passiveHighlight
                 )
+                viewCache.lastSurface = surfaceColor
+                viewCache.lastPrimary = primaryColor
+                viewCache.lastOnSurface = onSurfaceColor
+                viewCache.lastOnSurfaceVariant = onSurfaceVariantColor
+                viewCache.lastDivider = dividerColor
+                viewCache.lastActiveHighlight = activeHighlight
+                viewCache.lastPassiveHighlight = passiveHighlight
                 this.onNodeToggle = { node ->
                     if (node.parent != null && node.name != "root") {
                         currentOnNodeToggle?.invoke(node.getFullPath(), !node.isExpanded)
@@ -158,25 +177,57 @@ fun DtsTreeScreen(
             }
         },
         update = { view ->
-            // Read state to trigger recomposition
-            forceDraw 
-            
-            view.setColors(
-                surface = surfaceColor,
-                primary = primaryColor,
-                onSurface = onSurfaceColor,
-                onSurfaceVariant = onSurfaceVariantColor,
-                divider = dividerColor,
-                activeHighlight = activeHighlight,
-                passiveHighlight = passiveHighlight
-            )
-            view.setTreeData(flattenedList, searchMatches, activeMatchId)
-            if (activeMatchId.isNotEmpty()) {
-                view.scrollToMatch(activeMatchId)
+            var needsInvalidate = false
+
+            if (viewCache.lastSurface != surfaceColor ||
+                viewCache.lastPrimary != primaryColor ||
+                viewCache.lastOnSurface != onSurfaceColor ||
+                viewCache.lastOnSurfaceVariant != onSurfaceVariantColor ||
+                viewCache.lastDivider != dividerColor ||
+                viewCache.lastActiveHighlight != activeHighlight ||
+                viewCache.lastPassiveHighlight != passiveHighlight
+            ) {
+                view.setColors(
+                    surface = surfaceColor,
+                    primary = primaryColor,
+                    onSurface = onSurfaceColor,
+                    onSurfaceVariant = onSurfaceVariantColor,
+                    divider = dividerColor,
+                    activeHighlight = activeHighlight,
+                    passiveHighlight = passiveHighlight
+                )
+                viewCache.lastSurface = surfaceColor
+                viewCache.lastPrimary = primaryColor
+                viewCache.lastOnSurface = onSurfaceColor
+                viewCache.lastOnSurfaceVariant = onSurfaceVariantColor
+                viewCache.lastDivider = dividerColor
+                viewCache.lastActiveHighlight = activeHighlight
+                viewCache.lastPassiveHighlight = passiveHighlight
+                needsInvalidate = true
             }
-            
-            // Force immediate UI update using the mutated memory data
-            view.invalidate() 
+
+            if (viewCache.lastFlattened !== flattenedList ||
+                viewCache.lastMatches !== searchMatches ||
+                viewCache.lastActiveMatchId != activeMatchId
+            ) {
+                view.setTreeData(flattenedList, searchMatches, activeMatchId)
+                if (activeMatchId.isNotEmpty() && viewCache.lastActiveMatchId != activeMatchId) {
+                    view.scrollToMatch(activeMatchId)
+                }
+                viewCache.lastFlattened = flattenedList
+                viewCache.lastMatches = searchMatches
+                viewCache.lastActiveMatchId = activeMatchId
+                needsInvalidate = true
+            }
+
+            if (viewCache.lastForceDraw != forceDraw) {
+                viewCache.lastForceDraw = forceDraw
+                needsInvalidate = true
+            }
+
+            if (needsInvalidate) {
+                view.invalidate()
+            }
         }
     )
 }

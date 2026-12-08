@@ -14,6 +14,9 @@ import com.ireddragonicy.konabessnext.model.LevelPresets
 import com.ireddragonicy.konabessnext.core.scanner.DtsScanner
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
@@ -29,6 +32,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import android.content.SharedPreferences
 import android.util.Log
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 @Singleton
 open class DeviceRepository @Inject constructor(
@@ -48,11 +54,32 @@ open class DeviceRepository @Inject constructor(
         
         private val MODEL_PROPERTY = Pattern.compile("model\\s*=\\s*\"([^\"]+)\"")
         private val COMPATIBLE_PROPERTY = Pattern.compile("compatible\\s*=\\s*([^;]+);")
-        
+        private val COMPAT_QUOTED_PATTERN = Pattern.compile("\"([^\"]+)\"")
+        private val MSM_ID_REGEX = Regex("""qcom,msm-id\s*=\s*<([^>]+)>;""")
+        private val GPU_FREQ_REGEX = Regex("""qcom,gpu-freq\s*=\s*<([^>]+)>;""")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
         private const val KEY_LAST_DTB_ID = "last_dtb_id"
         private const val KEY_LAST_CHIP_TYPE = "last_chip_type"
         private const val KEY_LAST_PARTITION = "last_partition"
+        private const val DTB_SCAN_CACHE_FILE = ".dtb_scan_cache.json"
+        private val CACHE_JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     }
+
+    @Serializable
+    private data class CachedDtbEntry(
+        val id: Int,
+        val def: ChipDefinition
+    )
+
+    @Serializable
+    private data class CachedDtbScan(
+        val partitionSha: String,
+        val bootDtbIdx: Int? = null,
+        val activeDtbId: Int = -1,
+        val runtimeGpuModel: String? = null,
+        val dtbs: List<CachedDtbEntry> = emptyList()
+    )
 
     private val filesDir: String = fileDataSource.getFilesDir().absolutePath
     private val nativeLibDir: String = fileDataSource.getNativeLibDir().absolutePath
@@ -79,6 +106,10 @@ open class DeviceRepository @Inject constructor(
     private val dtbNumByPartition: MutableMap<TargetPartition, Int> = HashMap()
     private val dtbTypeByPartition: MutableMap<TargetPartition, DtbType?> = HashMap()
     private val importedDtsPathsByPartition: MutableMap<TargetPartition, HashMap<Int, String>> = HashMap()
+    private val cachedUnpackValidPartitions: MutableSet<TargetPartition> = HashSet()
+    private val pendingPartitionSha: MutableMap<TargetPartition, String> = HashMap()
+    @Volatile
+    private var cachedRuntimeGpuModel: String? = null
 
     var bootName: String? = null
         private set
@@ -163,6 +194,8 @@ open class DeviceRepository @Inject constructor(
              .putInt("custom_def_max_levels", def.maxTableLevels)
              .putInt("custom_def_level_count", def.levelCount)
              .putBoolean("custom_def_ignore_volt", def.ignoreVoltTable)
+             .putString("custom_def_level_preset", def.levelPreset)
+             .putString("custom_def_models", def.models.joinToString("|"))
              .apply()
     }
 
@@ -174,6 +207,10 @@ open class DeviceRepository @Inject constructor(
         val maxLevels = prefs.getInt("custom_def_max_levels", 15)
         val levelCount = prefs.getInt("custom_def_level_count", 480)
         val ignoreVolt = prefs.getBoolean("custom_def_ignore_volt", false)
+        val savedPreset = prefs.getString("custom_def_level_preset", null)
+        val savedModels = prefs.getString("custom_def_models", null)
+            ?.split("|")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: listOf("Custom")
         
         return ChipDefinition(
             id = id,
@@ -184,10 +221,10 @@ open class DeviceRepository @Inject constructor(
             voltTablePattern = pattern,
             strategyType = strategy,
             levelCount = levelCount,
-            levelPreset = LevelPresets.inferPreset(name, levelCount),
+            levelPreset = savedPreset ?: LevelPresets.inferPreset(name, levelCount),
             binDescriptions = null,
             needsCaTargetOffset = false,
-            models = listOf("Custom")
+            models = savedModels
         )
     }
 
@@ -369,6 +406,9 @@ open class DeviceRepository @Inject constructor(
         importedDtsPathsByPartition.clear()
         dtbNumByPartition.clear()
         dtbTypeByPartition.clear()
+        cachedUnpackValidPartitions.clear()
+        pendingPartitionSha.clear()
+        cachedRuntimeGpuModel = null
     }
 
     fun getBinaryPath(name: String): String {
@@ -394,13 +434,13 @@ open class DeviceRepository @Inject constructor(
                     file.setExecutable(true, false)
                     file.setReadable(true, false)
                 }
-            }
-            if (isRootMode) {
-                val command = "chmod -R 755 $filesDir"
-                if (!shellRepository.execAndCheck(command)) {
-                    return@withContext DomainResult.Failure(
-                        AppError.ShellError("Failed to set executable permissions for environment setup.", command)
-                    )
+                if (isRootMode) {
+                    val command = "chmod -R 755 $filesDir"
+                    if (!shellRepository.execAndCheck(command)) {
+                        return@withContext DomainResult.Failure(
+                            AppError.ShellError("Failed to set executable permissions for environment setup.", command)
+                        )
+                    }
                 }
             }
             DomainResult.Success(Unit)
@@ -457,27 +497,90 @@ open class DeviceRepository @Inject constructor(
         return output.map { sanitizeString(it) }.filter { it.isNotEmpty() }
     }
 
-    override suspend fun getRunTimeGpuFrequencies(): DomainResult<List<Long>> = withContext(Dispatchers.IO) {
-        val probeCommands = listOf(
-            "cat /sys/class/kgsl/kgsl-3d0/frequencies",
-            "cat /sys/class/kgsl/kgsl-3d0/available_frequencies",
-            "cat /sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies",
-            "cat /sys/devices/platform/soc/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/frequencies",
-            "cat /sys/devices/platform/soc/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/available_frequencies",
-            "cat /sys/devices/platform/soc@0/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/frequencies",
-            "cat /sys/devices/platform/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/frequencies"
-        )
+    override suspend fun getRuntimeGpuModel(): String? = withContext(Dispatchers.IO) {
+        if (!isRootMode) return@withContext null
+        cachedRuntimeGpuModel?.let { return@withContext it }
+        val resolved = runCatching {
+            shellRepository.execForOutput("cat /sys/class/kgsl/kgsl-3d0/gpu_model 2>/dev/null")
+                .firstOrNull()?.let { sanitizeString(it) }?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+        if (!resolved.isNullOrBlank()) {
+            cachedRuntimeGpuModel = resolved
+        }
+        resolved
+    }
 
-        for (command in probeCommands) {
+    private suspend fun getBootDtbIndex(partition: TargetPartition): Int? {
+        val propKey = if (partition == TargetPartition.DTBO) "ro.boot.dtbo_idx" else "ro.boot.dtb_idx"
+        systemPropertySource.get(propKey, "").trim().toIntOrNull()?.let { return it }
+
+        val bootKey = if (partition == TargetPartition.DTBO) "androidboot.dtbo_idx" else "androidboot.dtb_idx"
+        val pattern = Regex("""\b${Regex.escape(bootKey)}\s*=\s*"?(\d+)"?""")
+        for (cmd in listOf("cat /proc/bootconfig 2>/dev/null", "cat /proc/cmdline 2>/dev/null")) {
+            val out = runCatching { shellRepository.execForOutput(cmd) }.getOrNull().orEmpty().joinToString(" ")
+            val match = pattern.find(out)
+            match?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun getRunningSocId(): Long? {
+        val raw = runCatching {
+            shellRepository.execForOutput("cat /sys/devices/soc0/soc_id 2>/dev/null").firstOrNull()
+        }.getOrNull()?.trim() ?: return null
+        return raw.toLongOrNull()
+    }
+
+    private suspend fun getRunningGpuCompatibles(): List<String> {
+        val out = runCatching {
+            shellRepository.execForOutput("cat /sys/firmware/devicetree/base/soc/qcom,kgsl-3d0*/compatible 2>/dev/null | tr '\\0' '\\n'")
+        }.getOrNull().orEmpty()
+        return out.map { sanitizeString(it) }.filter { it.isNotEmpty() && it != "qcom,kgsl-3d0" }
+    }
+
+    private fun extractMsmIds(dtsContent: String): Set<Long> {
+        val match = MSM_ID_REGEX.find(dtsContent) ?: return emptySet()
+        val tokens = match.groupValues[1].trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        val ids = mutableSetOf<Long>()
+        for (i in tokens.indices step 2) {
+            val raw = tokens[i]
+            val parsed = if (raw.startsWith("0x", ignoreCase = true)) {
+                raw.substring(2).toLongOrNull(16)
+            } else {
+                raw.toLongOrNull()
+            } ?: continue
+            ids.add(parsed)
+            ids.add(parsed and 0xFFFFL)
+        }
+        return ids
+    }
+
+    private fun extractDtsGpuFrequenciesHz(dtsContent: String): Set<Long> {
+        val matches = GPU_FREQ_REGEX.findAll(dtsContent)
+        val freqs = mutableSetOf<Long>()
+        for (m in matches) {
+            val token = m.groupValues[1].trim().split(WHITESPACE_REGEX).firstOrNull() ?: continue
+            val parsed = if (token.startsWith("0x", ignoreCase = true)) {
+                token.substring(2).toLongOrNull(16)
+            } else {
+                token.toLongOrNull()
+            } ?: continue
+            if (parsed > 0L) freqs.add(parsed)
+        }
+        return freqs
+    }
+
+    override suspend fun getRunTimeGpuFrequencies(): DomainResult<List<Long>> = withContext(Dispatchers.IO) {
+        for (candidate in RuntimeGpuFrequencyProbe.candidates) {
             val output = try {
-                shellRepository.execForOutput(command)
+                shellRepository.execForOutput(candidate.command)
             } catch (securityException: SecurityException) {
                 continue
             } catch (_: Exception) {
                 continue
             }
 
-            val parsed = parseRuntimeFrequencyOutput(output)
+            val parsed = RuntimeGpuFrequencyProbe.parse(output, candidate)
             if (parsed.isNotEmpty()) {
                 return@withContext DomainResult.Success(parsed)
             }
@@ -509,32 +612,62 @@ open class DeviceRepository @Inject constructor(
         }
 
         val candidates = listOf(TargetPartition.VENDOR_BOOT, TargetPartition.BOOT, TargetPartition.DTBO)
-        val detected = mutableListOf<TargetPartition>()
-        val errors = mutableListOf<String>()
-
-        for (partition in candidates) {
-            when (val result = getBootImageByType(partition)) {
-                is DomainResult.Success -> detected.add(partition)
-                is DomainResult.Failure -> errors.add("${partition.partitionName}: ${result.error.message}")
-            }
-        }
+        val resolvedPaths = resolveExistingPartitionPaths(candidates)
+        val detected = candidates.filter { it in resolvedPaths }
 
         if (detected.isEmpty()) {
             return@withContext DomainResult.Failure(
-                AppError.ShellError("Failed to extract any supported partition image.\n${errors.joinToString("\n")}")
+                AppError.ShellError("Failed to find any supported partition image on device.")
             )
         }
-
-        _availablePartitions.clear()
-        _availablePartitions.addAll(detected)
 
         val preferred = when {
             detected.contains(TargetPartition.VENDOR_BOOT) -> TargetPartition.VENDOR_BOOT
             detected.contains(TargetPartition.BOOT) -> TargetPartition.BOOT
             else -> TargetPartition.DTBO
         }
+
+        when (val pullResult = getBootImageByType(preferred, resolvedPaths[preferred])) {
+            is DomainResult.Failure -> return@withContext pullResult
+            is DomainResult.Success -> Unit
+        }
+
+        _availablePartitions.clear()
+        _availablePartitions.addAll(detected)
         setSelectedPartitionInternal(preferred)
         DomainResult.Success(Unit)
+    }
+
+    private suspend fun resolveExistingPartitionPaths(partitions: List<TargetPartition>): Map<TargetPartition, String> {
+        val script = buildString {
+            for (partition in partitions) {
+                val slotSuffix = if (partition.slotAware) getCurrent("slot") else ""
+                val candidates = linkedSetOf(
+                    "/dev/block/bootdevice/by-name/${partition.partitionName}$slotSuffix",
+                    "/dev/block/by-name/${partition.partitionName}$slotSuffix",
+                    "/dev/block/bootdevice/by-name/${partition.partitionName}",
+                    "/dev/block/by-name/${partition.partitionName}"
+                )
+                append("for p in ")
+                candidates.forEach { append("'").append(it).append("' ") }
+                append("; do if [ -e \"\$p\" ]; then echo \"")
+                append(partition.name)
+                append("=\$p\"; break; fi; done; ")
+            }
+        }
+        val output = shellRepository.execForOutput(script)
+        val result = HashMap<TargetPartition, String>(partitions.size)
+        for (line in output) {
+            val eqIdx = line.indexOf('=')
+            if (eqIdx <= 0) continue
+            val key = line.substring(0, eqIdx).trim()
+            val path = line.substring(eqIdx + 1).trim()
+            val part = TargetPartition.entries.firstOrNull { it.name == key } ?: continue
+            if (path.isNotEmpty()) {
+                result[part] = path
+            }
+        }
+        return result
     }
 
     suspend fun importBootImage(inputStream: InputStream, filename: String): DomainResult<Unit> = withContext(Dispatchers.IO) {
@@ -574,6 +707,8 @@ open class DeviceRepository @Inject constructor(
             activeDtbIdByPartition.remove(partition)
             dtbNumByPartition.remove(partition)
             dtbTypeByPartition.remove(partition)
+            cachedUnpackValidPartitions.remove(partition)
+            pendingPartitionSha.remove(partition)
 
             DomainResult.Success(Unit)
         } catch (e: Exception) {
@@ -591,31 +726,65 @@ open class DeviceRepository @Inject constructor(
         }
     }
 
-    private suspend fun getBootImageByType(partitionType: TargetPartition): DomainResult<Unit> {
+    private suspend fun getBootImageByType(
+        partitionType: TargetPartition,
+        resolvedPathOverride: String? = null
+    ): DomainResult<Unit> {
         val partitionWorkspace = partitionDir(partitionType)
         val imagePath = File(partitionWorkspace, partitionType.imageFileName).absolutePath
-        val slotSuffix = if (partitionType.slotAware) getCurrent("slot") else ""
+        val partitionPath = resolvedPathOverride ?: run {
+            val slotSuffix = if (partitionType.slotAware) getCurrent("slot") else ""
+            val candidates = linkedSetOf(
+                "/dev/block/bootdevice/by-name/${partitionType.partitionName}$slotSuffix",
+                "/dev/block/by-name/${partitionType.partitionName}$slotSuffix",
+                "/dev/block/bootdevice/by-name/${partitionType.partitionName}",
+                "/dev/block/by-name/${partitionType.partitionName}"
+            )
+            candidates.firstOrNull { candidate ->
+                shellRepository.execAndCheck("[ -e '$candidate' ]")
+            } ?: return DomainResult.Failure(
+                AppError.ShellError(
+                    "Failed to find ${partitionType.partitionName} block device.",
+                    candidates.firstOrNull()
+                )
+            )
+        }
 
-        val candidates = linkedSetOf(
-            "/dev/block/bootdevice/by-name/${partitionType.partitionName}$slotSuffix",
-            "/dev/block/by-name/${partitionType.partitionName}$slotSuffix",
-            "/dev/block/bootdevice/by-name/${partitionType.partitionName}",
-            "/dev/block/by-name/${partitionType.partitionName}"
-        )
+        val liveSha = shellRepository.execForOutput("sha256sum '$partitionPath' 2>/dev/null")
+            .firstOrNull()?.trim()?.split(WHITESPACE_REGEX)?.firstOrNull()?.takeIf { it.length == 64 }
 
-        var lastCommand: String? = null
-        for (partition in candidates) {
-            val command = "dd if=$partition of=$imagePath && chmod 644 $imagePath"
-            lastCommand = command
-            if (shellRepository.execAndCheck(command)) {
-                return DomainResult.Success(Unit)
+        val shaFile = File(partitionWorkspace, ".partition_sha256")
+        val dtbTypeFile = File(partitionWorkspace, ".dtb_type")
+        val hasCachedUnpack = liveSha != null &&
+            shaFile.exists() &&
+            runCatching { shaFile.readText().trim() == liveSha }.getOrDefault(false) &&
+            File(partitionWorkspace, partitionType.imageFileName).exists() &&
+            File(partitionWorkspace, "0.dts").exists() &&
+            File(partitionWorkspace, "orig_dtbs/dts_hashes.properties").exists() &&
+            dtbTypeFile.exists()
+
+        if (hasCachedUnpack) {
+            cachedUnpackValidPartitions.add(partitionType)
+            return DomainResult.Success(Unit)
+        }
+
+        cachedUnpackValidPartitions.remove(partitionType)
+        pendingPartitionSha.remove(partitionType)
+        if (shaFile.exists()) shaFile.delete()
+        File(partitionWorkspace, DTB_SCAN_CACHE_FILE).delete()
+
+        val command = "dd if=$partitionPath of=$imagePath bs=4M && chmod 644 $imagePath"
+        if (shellRepository.execAndCheck(command)) {
+            if (liveSha != null) {
+                pendingPartitionSha[partitionType] = liveSha
             }
+            return DomainResult.Success(Unit)
         }
 
         return DomainResult.Failure(
             AppError.ShellError(
-                "Failed to get ${partitionType.partitionName} image from known block paths.",
-                lastCommand
+                "Failed to get ${partitionType.partitionName} image from $partitionPath.",
+                command
             )
         )
     }
@@ -651,13 +820,17 @@ open class DeviceRepository @Inject constructor(
                 is DomainResult.Success -> Unit
             }
 
-            val command = "dd if=$newBootPath of=$partition"
+            val command = "dd if=$newBootPath of=$partition bs=4M conv=fsync && sync"
             val writeSuccess = shellRepository.execAndCheck(command)
             if (!writeSuccess) {
                 return@withContext DomainResult.Failure(
                     AppError.ShellError("Failed to write repacked image to active slot.", command)
                 )
             }
+            cachedUnpackValidPartitions.remove(selectedPartition)
+            pendingPartitionSha.remove(selectedPartition)
+            File(partitionDir(selectedPartition), ".partition_sha256").delete()
+            File(partitionDir(selectedPartition), DTB_SCAN_CACHE_FILE).delete()
 
             DomainResult.Success(Unit)
         } catch (e: Exception) {
@@ -715,7 +888,7 @@ open class DeviceRepository @Inject constructor(
                     )
                 }
 
-                val backupCommand = "dd if='$targetPartition' of='$backupPath'"
+                val backupCommand = "dd if='$targetPartition' of='$backupPath' bs=4M"
                 val backupResult = shellRepository.execAndCheck(backupCommand)
                 if (!backupResult) {
                     return@withContext DomainResult.Failure(
@@ -730,7 +903,7 @@ open class DeviceRepository @Inject constructor(
                 is DomainResult.Success -> Unit
             }
 
-            val flashCommand = "dd if='${newImg.absolutePath}' of='$targetPartition'"
+            val flashCommand = "dd if='${newImg.absolutePath}' of='$targetPartition' bs=4M conv=fsync && sync"
             val flashResult = shellRepository.execAndCheck(flashCommand)
             if (!flashResult) {
                 return@withContext DomainResult.Failure(
@@ -810,9 +983,92 @@ open class DeviceRepository @Inject constructor(
         return@withContext loadPartitionDtbs(partition)
     }
 
+    private fun getFastBootDtbIndex(partition: TargetPartition): Int? {
+        val propKey = if (partition == TargetPartition.DTBO) "ro.boot.dtbo_idx" else "ro.boot.dtb_idx"
+        return systemPropertySource.get(propKey, "").trim().toIntOrNull()
+    }
+
+    private fun readDtbScanCache(workDir: File, expectedSha: String, expectedBootIdx: Int?): CachedDtbScan? {
+        val cacheFile = File(workDir, DTB_SCAN_CACHE_FILE)
+        if (!cacheFile.exists()) return null
+        val cache = runCatching {
+            CACHE_JSON.decodeFromString<CachedDtbScan>(cacheFile.readText())
+        }.getOrNull() ?: return null
+        if (cache.partitionSha != expectedSha || cache.bootDtbIdx != expectedBootIdx || cache.dtbs.isEmpty()) {
+            return null
+        }
+        val targetId = if (cache.activeDtbId >= 0) cache.activeDtbId else cache.dtbs.first().id
+        if (!File(workDir, "$targetId.dts").exists()) return null
+        return cache
+    }
+
+    private fun writeDtbScanCache(workDir: File, scan: CachedDtbScan) {
+        runCatching {
+            File(workDir, DTB_SCAN_CACHE_FILE).writeText(CACHE_JSON.encodeToString(scan))
+        }
+    }
+
+    fun isUnpackCacheValid(partition: TargetPartition = selectedPartition): Boolean =
+        partition in cachedUnpackValidPartitions
+
+    suspend fun tryRestoreCachedScan(): List<Dtb>? = withContext(Dispatchers.IO) {
+        val partitionName = prefs.getString(KEY_LAST_PARTITION, null)
+        val partition = TargetPartition.fromName(partitionName) ?: TargetPartition.VENDOR_BOOT
+        val workDir = partitionDir(partition)
+        val shaFile = File(workDir, ".partition_sha256")
+        val dtbTypeFile = File(workDir, ".dtb_type")
+        if (!shaFile.exists() ||
+            !dtbTypeFile.exists() ||
+            !File(workDir, partition.imageFileName).exists() ||
+            !File(workDir, "orig_dtbs/dts_hashes.properties").exists()
+        ) {
+            return@withContext null
+        }
+        val savedSha = runCatching { shaFile.readText().trim() }.getOrNull()?.takeIf { it.length == 64 }
+            ?: return@withContext null
+        val fastBootIdx = getFastBootDtbIndex(partition)
+        val cache = readDtbScanCache(workDir, savedSha, fastBootIdx) ?: return@withContext null
+
+        setSelectedPartitionInternal(partition)
+        val savedType = runCatching {
+            DtbType.valueOf(dtbTypeFile.readText().trim())
+        }.getOrDefault(if (partition == TargetPartition.DTBO) DtbType.DTBO else DtbType.DTB)
+        dtbTypeByPartition[partition] = savedType
+        dtbNumByPartition[partition] = getDtbCount(partition)
+
+        val partitionDtbs = dtbsByPartition.getOrPut(partition) { ArrayList() }
+        partitionDtbs.clear()
+        cache.dtbs.forEach { partitionDtbs.add(Dtb(it.id, it.def, partition)) }
+        activeDtbIdByPartition[partition] = cache.activeDtbId
+        if (!cache.runtimeGpuModel.isNullOrBlank()) {
+            cachedRuntimeGpuModel = cache.runtimeGpuModel
+        }
+        Log.d(TAG, "Instant restore: ${partitionDtbs.size} DTBs from scan cache (active=${cache.activeDtbId})")
+        ArrayList(partitionDtbs)
+    }
+
     suspend fun checkDevice(partition: TargetPartition = selectedPartition): DomainResult<List<Dtb>> = withContext(Dispatchers.IO) {
         try {
             val workDir = partitionDir(partition)
+
+            if (partition in cachedUnpackValidPartitions) {
+                val savedSha = runCatching { File(workDir, ".partition_sha256").readText().trim() }.getOrNull()
+                if (!savedSha.isNullOrEmpty()) {
+                    val fastBootIdx = getFastBootDtbIndex(partition)
+                    val cache = readDtbScanCache(workDir, savedSha, fastBootIdx)
+                    if (cache != null) {
+                        val partitionDtbs = dtbsByPartition.getOrPut(partition) { ArrayList() }
+                        partitionDtbs.clear()
+                        cache.dtbs.forEach { partitionDtbs.add(Dtb(it.id, it.def, partition)) }
+                        activeDtbIdByPartition[partition] = cache.activeDtbId
+                        if (!cache.runtimeGpuModel.isNullOrBlank()) {
+                            cachedRuntimeGpuModel = cache.runtimeGpuModel
+                        }
+                        Log.d(TAG, "Restored ${partitionDtbs.size} DTBs from scan cache (active=${cache.activeDtbId})")
+                        return@withContext DomainResult.Success(ArrayList(partitionDtbs))
+                    }
+                }
+            }
 
             if (isRootMode && !shellRepository.isRootAvailable()) {
                 userMessageManager.emitError(
@@ -832,57 +1088,164 @@ open class DeviceRepository @Inject constructor(
                 }
             }
 
-            val runningModel = if (isRootMode) getRunningDeviceTreeModel() else ""
-            val runningCompatibles = if (isRootMode) getRunningCompatibleStrings() else emptyList()
+            val (runningModel, runningCompatibles, runningSocId, runningGpuCompatibles, runtimeGpuModel, runtimeGpuFreqs, bootDtbIdx) = if (isRootMode) {
+                coroutineScope {
+                    val m = async { getRunningDeviceTreeModel() }
+                    val c = async { getRunningCompatibleStrings() }
+                    val s = async { getRunningSocId() }
+                    val gc = async { getRunningGpuCompatibles() }
+                    val gm = async { getRuntimeGpuModel() }
+                    val gf = async { (getRunTimeGpuFrequencies() as? DomainResult.Success)?.data?.toSet().orEmpty() }
+                    val bi = async { getBootDtbIndex(partition) }
+                    @Suppress("UNCHECKED_CAST")
+                    listOf(m.await(), c.await(), s.await(), gc.await(), gm.await(), gf.await(), bi.await())
+                }.let { res ->
+                    @Suppress("UNCHECKED_CAST")
+                    Septuple(
+                        res[0] as String,
+                        res[1] as List<String>,
+                        res[2] as Long?,
+                        res[3] as List<String>,
+                        res[4] as String?,
+                        res[5] as Set<Long>,
+                        res[6] as Int?
+                    )
+                }
+            } else {
+                Septuple("", emptyList(), null, emptyList(), null, emptySet(), null)
+            }
             activeDtbIdByPartition[partition] = -1
 
             val count = getDtbCount(partition)
             var parseFailures = 0
-            for (i in 0 until count) {
-                val dtsFile = File(workDir, "$i.dts")
-                if (!dtsFile.exists()) continue
 
-                try {
-                    val content = readFileToString(dtsFile)
+            data class ScannedEntry(
+                val index: Int,
+                val dtsModel: String,
+                val dtsCompatibles: List<String>,
+                val msmIds: Set<Long>,
+                val dtsGpuFreqs: Set<Long>,
+                val scanResult: com.ireddragonicy.konabessnext.core.scanner.DtsScanResult,
+                var def: ChipDefinition
+            )
 
-                    val dtsModel = MODEL_PROPERTY.matcher(content).let { if (it.find()) sanitizeString(it.group(1) ?: "") else "" }
-                    val dtsCompatibles = mutableListOf<String>()
-                    val compMatcher = Pattern.compile("\"([^\"]+)\"")
-                        .matcher(COMPATIBLE_PROPERTY.matcher(content).let { if (it.find()) it.group(1) ?: "" else "" })
-                    while (compMatcher.find()) {
-                        dtsCompatibles.add(compMatcher.group(1) ?: "")
-                    }
+            val scannedEntries = coroutineScope {
+                (0 until count).map { i ->
+                    async(Dispatchers.Default) {
+                        val dtsFile = File(workDir, "$i.dts")
+                        if (!dtsFile.exists()) return@async null
+                        try {
+                            val content = readFileToString(dtsFile)
+                            val dtsModel = MODEL_PROPERTY.matcher(content).let { if (it.find()) sanitizeString(it.group(1) ?: "") else "" }
+                            val dtsCompatibles = mutableListOf<String>()
+                            val compMatcher = COMPAT_QUOTED_PATTERN
+                                .matcher(COMPATIBLE_PROPERTY.matcher(content).let { if (it.find()) it.group(1) ?: "" else "" })
+                            while (compMatcher.find()) {
+                                dtsCompatibles.add(compMatcher.group(1) ?: "")
+                            }
 
-                    if (activeDtbIdByPartition[partition] == -1) {
-                        if (runningCompatibles.intersect(dtsCompatibles.toSet()).isNotEmpty()) {
-                            activeDtbIdByPartition[partition] = i
-                        } else if (runningModel.isNotEmpty() && dtsModel.isNotEmpty() &&
-                            (dtsModel.contains(runningModel, true) || runningModel.contains(dtsModel, true))
-                        ) {
-                            activeDtbIdByPartition[partition] = i
+                            Log.d(TAG, "Running smart detection for DTB $i...")
+                            val scanResult = DtsScanner.scanContent(content, i)
+                            val def = if (scanResult.isValid) {
+                                DtsScanner.toChipDefinition(scanResult)
+                            } else {
+                                createGenericPlaceholder(i, content, dtsModel)
+                            }
+
+                            ScannedEntry(
+                                index = i,
+                                dtsModel = dtsModel,
+                                dtsCompatibles = dtsCompatibles,
+                                msmIds = extractMsmIds(content),
+                                dtsGpuFreqs = extractDtsGpuFrequenciesHz(content),
+                                scanResult = scanResult,
+                                def = def
+                            )
+                        } catch (e: Exception) {
+                            parseFailures++
+                            Log.e(TAG, "Error checking DTB $i: ${e.message}")
+                            null
                         }
                     }
+                }.awaitAll().filterNotNull().sortedBy { it.index }
+            }
 
-                    Log.d(TAG, "Running smart detection for DTB $i...")
-                    val scanResult = DtsScanner.scanContent(content, i)
+            if (scannedEntries.isNotEmpty()) {
+                val bootMatchedEntry = if (bootDtbIdx != null) {
+                    scannedEntries.find { it.index == bootDtbIdx }
+                } else null
 
-                    val def = if (scanResult.isValid) {
-                        val smartDef = DtsScanner.toChipDefinition(scanResult)
-                        if (activeDtbIdByPartition[partition] == i) {
-                            saveCustomDefinition(smartDef)
+                val bootMatchValid = bootMatchedEntry != null && (
+                    count == 1 ||
+                        partition == TargetPartition.DTBO ||
+                        bootMatchedEntry.scanResult.isValid ||
+                        (runningSocId != null && runningSocId in bootMatchedEntry.msmIds) ||
+                        runningCompatibles.intersect(bootMatchedEntry.dtsCompatibles.toSet()).isNotEmpty()
+                    )
+
+                if (bootMatchValid) {
+                    activeDtbIdByPartition[partition] = bootMatchedEntry!!.index
+                } else {
+                    val genericCompatibles = setOf("qcom,mtp", "qcom,qrd", "qcom,idp", "qcom,cdp")
+                    var bestIndex = -1
+                    var bestScore = 0
+                    for (entry in scannedEntries) {
+                        var score = 0
+                        if (runningSocId != null && runningSocId in entry.msmIds) {
+                            score += 100
                         }
-                        smartDef
-                    } else {
-                        createGenericPlaceholder(i, content, dtsModel)
+                        val gpuCompat = entry.scanResult.gpuCompatible.orEmpty()
+                        if (gpuCompat.isNotEmpty() && runningGpuCompatibles.any { gpuCompat.contains(it) }) {
+                            score += 60
+                        }
+                        if (runtimeGpuFreqs.isNotEmpty() && entry.dtsGpuFreqs.isNotEmpty()) {
+                            val overlap = runtimeGpuFreqs.intersect(entry.dtsGpuFreqs).size
+                            if (overlap * 100 >= runtimeGpuFreqs.size * 80) {
+                                score += 50
+                            }
+                        }
+                        if (runningModel.isNotEmpty() && entry.dtsModel.isNotEmpty()) {
+                            if (entry.dtsModel.equals(runningModel, ignoreCase = true)) {
+                                score += 40
+                            } else if (entry.dtsModel.contains(runningModel, true) || runningModel.contains(entry.dtsModel, true)) {
+                                score += 15
+                            }
+                        }
+                        val specificCompatMatches = runningCompatibles
+                            .filterNot { it in genericCompatibles }
+                            .intersect(entry.dtsCompatibles.toSet())
+                            .size
+                        score += specificCompatMatches * 10
+                        if (partition != TargetPartition.DTBO && entry.scanResult.isValid) {
+                            score += 20
+                        }
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestIndex = entry.index
+                        }
                     }
-                    partitionDtbs.add(Dtb(i, def, partition))
-                } catch (e: Exception) {
-                    parseFailures++
-                    Log.e(TAG, "Error checking DTB $i: ${e.message}")
+                    if (bestIndex != -1 && bestScore > 0) {
+                        activeDtbIdByPartition[partition] = bestIndex
+                    } else if (count == 1) {
+                        activeDtbIdByPartition[partition] = scannedEntries.first().index
+                    }
+                }
+
+                val activeId = activeDtbIdByPartition[partition] ?: -1
+                if (activeId >= 0) {
+                    val activeEntry = scannedEntries.find { it.index == activeId }
+                    if (activeEntry != null && activeEntry.scanResult.isValid) {
+                        if (!runtimeGpuModel.isNullOrBlank()) {
+                            val updatedScan = activeEntry.scanResult.copy(gpuModel = runtimeGpuModel)
+                            activeEntry.def = DtsScanner.toChipDefinition(updatedScan)
+                        }
+                        saveCustomDefinition(activeEntry.def)
+                    }
                 }
             }
-            if (activeDtbIdByPartition[partition] == -1 && count == 1) {
-                activeDtbIdByPartition[partition] = 0
+
+            scannedEntries.forEach { entry ->
+                partitionDtbs.add(Dtb(entry.index, entry.def, partition))
             }
 
             if (partitionDtbs.isEmpty()) {
@@ -895,6 +1258,23 @@ open class DeviceRepository @Inject constructor(
                     "No DTBs found in the current working image."
                 }
                 return@withContext DomainResult.Failure(AppError.ParsingError(errorMessage))
+            }
+
+            val shaFile = File(workDir, ".partition_sha256")
+            if (shaFile.exists()) {
+                val sha = runCatching { shaFile.readText().trim() }.getOrNull()
+                if (!sha.isNullOrEmpty()) {
+                    writeDtbScanCache(
+                        workDir,
+                        CachedDtbScan(
+                            partitionSha = sha,
+                            bootDtbIdx = bootDtbIdx,
+                            activeDtbId = activeDtbIdByPartition[partition] ?: -1,
+                            runtimeGpuModel = runtimeGpuModel,
+                            dtbs = partitionDtbs.map { CachedDtbEntry(it.id, it.type) }
+                        )
+                    )
+                }
             }
 
             DomainResult.Success(ArrayList(partitionDtbs))
@@ -921,33 +1301,33 @@ open class DeviceRepository @Inject constructor(
         )
     }
 
-    private fun parseRuntimeFrequencyOutput(lines: List<String>): List<Long> {
-        if (lines.isEmpty()) return emptyList()
-
-        return lines.asSequence()
-            .flatMap { line ->
-                line.replace(",", " ")
-                    .split(Regex("\\s+"))
-                    .asSequence()
-            }
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .mapNotNull { token ->
-                if (token.startsWith("0x", ignoreCase = true)) {
-                    token.substring(2).toLongOrNull(16)
-                } else {
-                    token.toLongOrNull()
-                }
-            }
-            .filter { it > 0L }
-            .toList()
-    }
-
     private fun readFileToString(file: File): String = BufferedReader(FileReader(file)).use { it.readText() }
+
+    private data class Septuple<A, B, C, D, E, F, G>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E,
+        val sixth: F,
+        val seventh: G
+    )
 
     suspend fun bootImage2dts(partition: TargetPartition = selectedPartition): DomainResult<Unit> = withContext(Dispatchers.IO) {
         try {
-            val workDirPath = partitionDir(partition).absolutePath
+            val workDir = partitionDir(partition)
+            val workDirPath = workDir.absolutePath
+
+            if (partition in cachedUnpackValidPartitions) {
+                val savedType = runCatching {
+                    DtbType.valueOf(File(workDir, ".dtb_type").readText().trim())
+                }.getOrDefault(if (partition == TargetPartition.DTBO) DtbType.DTBO else DtbType.DTB)
+                dtbTypeByPartition[partition] = savedType
+                dtbNumByPartition[partition] = getDtbCount(partition)
+                Log.d(TAG, "Using cached DTS for ${partition.partitionName}")
+                return@withContext DomainResult.Success(Unit)
+            }
+
             val unpackedType = bootImageProcessor.unpackBootImage(
                 workDirPath,
                 getBinaryPath("magiskboot"),
@@ -956,6 +1336,11 @@ open class DeviceRepository @Inject constructor(
             dtbTypeByPartition[partition] = unpackedType
             val count = bootImageProcessor.splitAndConvertDtbs(workDirPath, getBinaryPath("dtc"), unpackedType)
             dtbNumByPartition[partition] = count
+
+            runCatching { File(workDir, ".dtb_type").writeText(unpackedType.name) }
+            pendingPartitionSha.remove(partition)?.let { sha ->
+                runCatching { File(workDir, ".partition_sha256").writeText(sha) }
+            }
             DomainResult.Success(Unit)
         } catch (e: Exception) {
             DomainResult.Failure(AppError.BootImageError(e.message ?: "Boot image processing failed.", e))

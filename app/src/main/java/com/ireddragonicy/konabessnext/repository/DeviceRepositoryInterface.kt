@@ -18,4 +18,5 @@ interface DeviceRepositoryInterface {
     suspend fun loadPartitionDtbs(partition: TargetPartition): DomainResult<List<Dtb>>
     fun getActiveDtbId(partition: TargetPartition): Int
     suspend fun getRunTimeGpuFrequencies(): DomainResult<List<Long>>
+    suspend fun getRuntimeGpuModel(): String? = null
 }

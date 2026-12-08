@@ -123,10 +123,12 @@ object LevelPresets {
     )
 
     /**
-     * Alor 480-level preset (21 named levels).
-     * Used by: SD8EliteGen5 (Alor) — unique P1 at 76, NOM_L2 at 384, no NOM_L3/TURBO/TURBO_L0.
+     * Alor 480-level preset (27 named levels).
+     * Used by: SD8EliteGen5 / SM8845 (Alor) — includes all standard RPMh corners + Alor-specific levels.
      */
     val ALOR_480: Map<Int, String> = mapOf(
+        15 to "16 - RETENTION",
+        47 to "48 - MIN_SVS",
         49 to "50 - LOW_SVS_D3",
         50 to "51 - LOW_SVS_D2_5",
         51 to "52 - LOW_SVS_D2",
@@ -134,7 +136,8 @@ object LevelPresets {
         55 to "56 - LOW_SVS_D1",
         59 to "60 - LOW_SVS_D0",
         63 to "64 - LOW_SVS",
-        75 to "76 - LOW_SVS_P1",
+        71 to "72 - LOW_SVS_P1",
+        75 to "76 - LOW_SVS_P1_ALT",
         79 to "80 - LOW_SVS_L1",
         95 to "96 - LOW_SVS_L2",
         127 to "128 - SVS",
@@ -142,12 +145,18 @@ object LevelPresets {
         191 to "192 - SVS_L1",
         223 to "224 - SVS_L2",
         255 to "256 - NOM",
+        287 to "288 - NOM_L0",
         319 to "320 - NOM_L1",
-        383 to "384 - NOM_L2",
+        335 to "336 - NOM_L2",
+        351 to "352 - NOM_L3",
+        383 to "384 - TURBO",
+        399 to "400 - TURBO_L0",
         415 to "416 - TURBO_L1",
         431 to "432 - TURBO_L2",
         447 to "448 - TURBO_L3",
-        451 to "452 - TURBO_L4"
+        451 to "452 - TURBO_L4",
+        463 to "464 - SUPER_TURBO",
+        479 to "480 - SUPER_TURBO_NO_CPR"
     )
 
     // ── Registry ──────────────────────────────────────────────
@@ -178,8 +187,8 @@ object LevelPresets {
      * Checked in order — first match wins. More specific patterns come first.
      */
     private val MODEL_PATTERNS: List<Pair<Regex, String>> = listOf(
-        // Alor — unique layout, must match before generic "Sun/Canoe"
-        Regex("""(?i)\bAlor\b""") to "alor_480",
+        // Alor / AlorP — unique layout, must match before generic "Sun/Canoe"
+        Regex("""(?i)\bAlorP?\b""") to "alor_480",
         // Cliffs (non-7) — minimal preset with only RETENTION + NOM
         Regex("""(?i)\bCliffs\s+SoC\b""") to "cliffs_minimal",
         // Cliffs 7 — kalama-style

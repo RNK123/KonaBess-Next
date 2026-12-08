@@ -2,27 +2,34 @@ package com.ireddragonicy.konabessnext.ui.compose
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.graphicsLayer
 import com.ireddragonicy.konabessnext.R
 import com.ireddragonicy.konabessnext.model.dts.DtsError
 import com.ireddragonicy.konabessnext.model.dts.Severity
@@ -63,15 +70,18 @@ fun GpuEditorToolbar(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-        shadowElevation = 2.dp
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
+        Column(
+            modifier = Modifier.fillMaxWidth()
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             // Row 1: Save, Undo, Redo, History
             Row(
@@ -100,18 +110,23 @@ fun GpuEditorToolbar(
                         containerColor = saveContainerColor,
                         contentColor = saveContentColor
                     ),
-                    modifier = Modifier.weight(1f),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = if (isDirty) 6.dp else 0.dp)
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_save), 
-                        contentDescription = null, 
+                        imageVector = Icons.Rounded.Save,
+                        contentDescription = null,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (isDirty) androidx.compose.ui.res.stringResource(R.string.save_changes) else androidx.compose.ui.res.stringResource(R.string.saved), 
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -127,7 +142,7 @@ fun GpuEditorToolbar(
                     )
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_undo),
+                        imageVector = Icons.AutoMirrored.Rounded.Undo,
                         contentDescription = androidx.compose.ui.res.stringResource(R.string.undo),
                         modifier = Modifier.alpha(if (canUndo) 1f else 0.38f)
                     )
@@ -145,7 +160,7 @@ fun GpuEditorToolbar(
                     )
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_redo),
+                        imageVector = Icons.AutoMirrored.Rounded.Redo,
                         contentDescription = androidx.compose.ui.res.stringResource(R.string.redo),
                         modifier = Modifier.alpha(if (canRedo) 1f else 0.38f)
                     )
@@ -167,7 +182,7 @@ fun GpuEditorToolbar(
                         onShowHistory()
                     }) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_history), 
+                            imageVector = Icons.Rounded.History,
                             contentDescription = androidx.compose.ui.res.stringResource(R.string.history),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -175,26 +190,29 @@ fun GpuEditorToolbar(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
 
             // Row 2: View Mode + Tools
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Segmented Button
                 val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f)) {
-                    SharedDtsViewModel.ViewMode.values().forEachIndexed { index, mode ->
+                    SharedDtsViewModel.ViewMode.entries.forEachIndexed { index, mode ->
+                        val isSelected = currentViewMode == mode
                         SegmentedButton(
-                            selected = currentViewMode == mode,
+                            selected = isSelected,
                             onClick = { 
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 focusManager.clearFocus()
                                 onViewModeChanged(mode) 
                             },
-                            shape = SegmentedButtonDefaults.itemShape(index, SharedDtsViewModel.ViewMode.values().size),
+                            shape = SegmentedButtonDefaults.itemShape(index, SharedDtsViewModel.ViewMode.entries.size),
+                            icon = {},
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             colors = SegmentedButtonDefaults.colors(
                                 activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -206,7 +224,11 @@ fun GpuEditorToolbar(
                                     SharedDtsViewModel.ViewMode.TEXT_ADVANCED -> androidx.compose.ui.res.stringResource(R.string.view_mode_text)
                                     SharedDtsViewModel.ViewMode.VISUAL_TREE -> androidx.compose.ui.res.stringResource(R.string.view_mode_tree)
                                 },
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -220,7 +242,7 @@ fun GpuEditorToolbar(
                         },
                         colors = IconButtonDefaults.filledTonalIconButtonColors()
                     ) {
-                        Icon(painter = painterResource(R.drawable.ic_developer_board), contentDescription = androidx.compose.ui.res.stringResource(R.string.chipset))
+                        Icon(imageVector = Icons.Rounded.DeveloperBoard, contentDescription = androidx.compose.ui.res.stringResource(R.string.chipset))
                     }
                 }
 
@@ -233,13 +255,14 @@ fun GpuEditorToolbar(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             showBuildMenu = true 
                         },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                             contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                     ) {
                         Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.build), style = MaterialTheme.typography.labelLarge)
                     }
 
@@ -326,11 +349,10 @@ fun GpuEditorToolbar(
                 }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        }
     }
 }
-
-// Helper for alpha value
-fun Modifier.alpha(alpha: Float) = this.then(Modifier.wrapContentSize(Alignment.Center).graphicsLayer(alpha = alpha))
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -391,73 +413,105 @@ fun SearchAndToolsBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Search Field
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
+            // Pill Search Field (never clips text unlike fixed-height OutlinedTextField)
+            Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(50.dp),
-                placeholder = { Text(androidx.compose.ui.res.stringResource(android.R.string.search_go), fontSize = 12.sp) }, // Fallback string or generic
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                leadingIcon = {
-                    Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp))
-                },
-                trailingIcon = {
+                    .height(40.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = stringResource(android.R.string.search_go),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     if (query.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (matchCount > 0) {
-                                Text(
-                                    text = stringResource(R.string.search_result_slash_format, currentMatchIndex + 1, matchCount),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(end = 4.dp)
-                                )
-                            }
-                            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Default.Close, null, modifier = Modifier.size(14.dp))
-                            }
+                        if (matchCount > 0) {
+                            Text(
+                                text = stringResource(R.string.search_result_slash_format, currentMatchIndex + 1, matchCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
+                        IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
-            )
+            }
 
             // Navigation
-            IconButton(onClick = onPrev, enabled = matchCount > 0) {
-                Icon(painter = painterResource(R.drawable.ic_arrow_upward), contentDescription = stringResource(R.string.search_previous))
+            IconButton(onClick = onPrev, enabled = matchCount > 0, modifier = Modifier.size(36.dp)) {
+                Icon(imageVector = Icons.Rounded.KeyboardArrowUp, contentDescription = stringResource(R.string.search_previous), modifier = Modifier.size(20.dp))
             }
-            IconButton(onClick = onNext, enabled = matchCount > 0) {
-                Icon(painter = painterResource(R.drawable.ic_arrow_downward), contentDescription = stringResource(R.string.search_next))
+            IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(36.dp)) {
+                Icon(imageVector = Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.search_next), modifier = Modifier.size(20.dp))
             }
 
             // Copy All
-            IconButton(onClick = onCopyAll) {
-                Icon(painter = painterResource(R.drawable.ic_content_copy), contentDescription = stringResource(R.string.copy_all))
+            IconButton(onClick = onCopyAll, modifier = Modifier.size(36.dp)) {
+                Icon(imageVector = Icons.Rounded.ContentCopy, contentDescription = stringResource(R.string.copy_all), modifier = Modifier.size(20.dp))
             }
 
             // Word Wrap Toggle
             if (onToggleWordWrap != null) {
-                IconButton(onClick = onToggleWordWrap) {
+                IconButton(onClick = onToggleWordWrap, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        imageVector = if (isWordWrapEnabled) Icons.Default.WrapText else Icons.Default.FormatAlignLeft,
+                        imageVector = if (isWordWrapEnabled) Icons.AutoMirrored.Rounded.WrapText else Icons.AutoMirrored.Rounded.FormatAlignLeft,
                         contentDescription = if (isWordWrapEnabled) "Disable word wrap" else "Enable word wrap",
-                        tint = if (isWordWrapEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (isWordWrapEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
             // Reformat Code
             if (onReformat != null) {
-                IconButton(onClick = onReformat) {
+                IconButton(onClick = onReformat, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        imageVector = Icons.Default.Build,
+                        imageVector = Icons.Rounded.Build,
                         contentDescription = stringResource(R.string.reformat_code),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -477,11 +531,12 @@ fun SearchAndToolsBar(
                         }
                     }
                 ) {
-                    IconButton(onClick = { showLintSheet = true }) {
+                    IconButton(onClick = { showLintSheet = true }, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.ErrorOutline,
                             contentDescription = stringResource(R.string.lint_issues),
-                            tint = MaterialTheme.colorScheme.error
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -567,7 +622,7 @@ private fun LintIssuesBottomSheet(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            itemsIndexed(issues) { _, issue ->
+            itemsIndexed(issues, key = { idx, issue -> "${issue.line}:${issue.column}:$idx" }) { _, issue ->
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()

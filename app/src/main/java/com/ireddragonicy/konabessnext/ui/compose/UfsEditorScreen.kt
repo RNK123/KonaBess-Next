@@ -52,37 +52,16 @@ fun UfsEditorScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         // Top bar
-        Surface(
-            tonalElevation = 3.dp,
-            shadowElevation = 3.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        if (currentTable != null) {
-                            selectedTable = null
-                        } else {
-                            onBack()
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                ) {
-                    Icon(painterResource(R.drawable.ic_arrow_back), null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.btn_back))
+        SubScreenTopBar(
+            title = stringResource(R.string.ufs_storage_overclock),
+            onBack = {
+                if (currentTable != null) {
+                    selectedTable = null
+                } else {
+                    onBack()
                 }
             }
-        }
+        )
 
         if (currentTable != null) {
             // Level 1: Frequency list for a specific table

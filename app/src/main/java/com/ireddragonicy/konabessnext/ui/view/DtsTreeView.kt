@@ -148,7 +148,7 @@ class DtsTreeView @JvmOverloads constructor(
         if (index >= 0) {
             val targetY = index * rowHeight
             scroller.startScroll(0, currentScrollY.toInt(), 0, (targetY - currentScrollY).toInt(), 300)
-            ViewCompat.postInvalidateOnAnimation(this)
+            postInvalidateOnAnimation()
         }
     }
 
@@ -185,7 +185,7 @@ class DtsTreeView @JvmOverloads constructor(
                 0, maxScrollY.toInt(),
                 0, (rowHeight * 2).toInt() // overscroll
             )
-            ViewCompat.postInvalidateOnAnimation(this@DtsTreeView)
+            postInvalidateOnAnimation()
             return true
         }
 
@@ -228,7 +228,7 @@ class DtsTreeView @JvmOverloads constructor(
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) {
             currentScrollY = scroller.currY.toFloat()
-            ViewCompat.postInvalidateOnAnimation(this)
+            postInvalidateOnAnimation()
         }
     }
 

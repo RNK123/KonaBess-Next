@@ -9,21 +9,14 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.ireddragonicy.konabessnext.ui.navigation.AppDestinations
 import com.ireddragonicy.konabessnext.viewmodel.*
-import com.ireddragonicy.konabessnext.viewmodel.common.*
-import com.ireddragonicy.konabessnext.viewmodel.gpu.*
-import com.ireddragonicy.konabessnext.viewmodel.memory.*
-import com.ireddragonicy.konabessnext.viewmodel.display.*
-import com.ireddragonicy.konabessnext.viewmodel.isp.*
-import com.ireddragonicy.konabessnext.viewmodel.editor.*
+import com.ireddragonicy.konabessnext.viewmodel.gpu.GpuFrequencyViewModel
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -32,7 +25,6 @@ fun MainScreen(
     deviceViewModel: DeviceViewModel,
     gpuFrequencyViewModel: GpuFrequencyViewModel,
     sharedViewModel: SharedDtsViewModel,
-    displayViewModel: DisplayViewModel,
     settingsViewModel: SettingsViewModel,
     importExportViewModel: ImportExportViewModel,
     snackbarHostState: SnackbarHostState,
@@ -43,6 +35,13 @@ fun MainScreen(
     val pagerState = rememberPagerState(pageCount = { 4 })
     val scope = rememberCoroutineScope()
     var isTextSelectionActive by remember { mutableStateOf(false) }
+    var isStabilityRunning by remember { mutableStateOf(false) }
+    var warmUpPages by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(450)
+        warmUpPages = true
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -54,7 +53,8 @@ fun MainScreen(
                         pagerState.animateScrollToPage(
                             index,
                             animationSpec = androidx.compose.animation.core.spring(
-                                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
                             )
                         )
                     }
@@ -64,7 +64,7 @@ fun MainScreen(
     ) { innerPadding ->
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 2,
+            beyondViewportPageCount = if (warmUpPages || isStabilityRunning) 3 else 0,
             userScrollEnabled = !isTextSelectionActive,
             modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding())
         ) { page ->
@@ -73,11 +73,12 @@ fun MainScreen(
                     deviceViewModel = deviceViewModel,
                     gpuFrequencyViewModel = gpuFrequencyViewModel,
                     sharedViewModel = sharedViewModel,
-                    displayViewModel = displayViewModel,
                     onStartRepack = onStartRepack,
                     onSelectionDragStateChanged = { isTextSelectionActive = it }
                 )
-                1 -> com.ireddragonicy.konabessnext.ui.compose.gpu.GpuStabilityScreen()
+                1 -> com.ireddragonicy.konabessnext.ui.compose.gpu.GpuStabilityScreen(
+                    onRunningChanged = { isStabilityRunning = it }
+                )
                 2 -> ImportExportScreenWrapper(
                     deviceViewModel = deviceViewModel,
                     importExportViewModel = importExportViewModel,

@@ -127,4 +127,72 @@ class DeviceRepositoryTest {
         // Cleanup
         bootNew.delete()
     }
+
+    @Test
+    fun testCheckDevice_UsesBootDtbIdx4_OverSharedCompatibleDtb0() = runTest {
+        val testDir = File("build/tmp/test_dtb_idx")
+        val vbootDir = File(testDir, "partitions/vendor_boot")
+        vbootDir.mkdirs()
+
+        File(vbootDir, "0.dts").writeText(
+            """
+            /dts-v1/;
+            / {
+                model = "Qualcomm Technologies, Inc. Alor Interposer";
+                compatible = "qcom,alor";
+                qcom,msm-id = <0x10002c0 0x10000>;
+            };
+            """.trimIndent()
+        )
+        File(vbootDir, "4.dts").writeText(
+            """
+            /dts-v1/;
+            / {
+                model = "Qualcomm Technologies, Inc. Alor SoC";
+                compatible = "qcom,alor";
+                qcom,msm-id = <0x2ad 0x10000>;
+                soc {
+                    qcom,kgsl-3d0@3d00000 {
+                        compatible = "qcom,adreno-gpu-gen8-9-0", "qcom,kgsl-3d0";
+                        qcom,gpu-pwrlevel-bins {
+                            qcom,gpu-pwrlevels-0 {
+                                qcom,gpu-pwrlevel@0 {
+                                    reg = <0x0>;
+                                    qcom,gpu-freq = <0x49040440>;
+                                    qcom,level = <0x1c0>;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+            """.trimIndent()
+        )
+
+        every { fileDataSource.getFilesDir() } returns testDir
+        every { shellRepository.isRootMode } returns true
+        coEvery { shellRepository.isRootAvailable() } returns true
+        coEvery { shellRepository.execAndCheck(any()) } returns true
+        every { systemPropertySource.get("ro.boot.dtb_idx", "") } returns "4"
+        coEvery { shellRepository.execForOutput("cat /sys/class/kgsl/kgsl-3d0/gpu_model 2>/dev/null") } returns listOf("Adreno829")
+
+        val repo = DeviceRepository(
+            fileDataSource,
+            systemPropertySource,
+            assetDataSource,
+            shellRepository,
+            bootImageProcessor,
+            prefs,
+            chipRepository,
+            userMessageManager
+        )
+
+        val result = repo.checkDevice(com.ireddragonicy.konabessnext.model.TargetPartition.VENDOR_BOOT)
+        assertTrue(result is DomainResult.Success)
+        assertEquals(4, repo.activeDtbId)
+        val dtb4 = (result as DomainResult.Success).data.first { it.id == 4 }
+        assertTrue(dtb4.type.name.contains("Adreno829"))
+
+        testDir.deleteRecursively()
+    }
 }

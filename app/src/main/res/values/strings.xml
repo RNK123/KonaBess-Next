@@ -783,7 +783,7 @@
 
     <!-- Bottom navigation -->
     <string name="nav_dashboard">Dashboard</string>
-    <string name="nav_stability">Stability Test</string>
+    <string name="nav_stability">Stability</string>
 
     <!-- GPU Stability Test -->
     <string name="stability_title">GPU Stability Test</string>
@@ -840,6 +840,7 @@
     <string name="stability_failure_aborted_by_user">Aborted by user</string>
     <string name="stability_failure_write_freq_rejected">Kernel refused to lock the GPU frequency</string>
     <string name="stability_failure_renderer_gl_fmt">Renderer reported a GL error: %1$s</string>
+    <string name="stability_failure_gpu_hw_fault_fmt">Kernel detected %1$d GPU hardware fault(s)</string>
     <string name="stability_failure_throttled_below_fmt">GPU throttled below %1$d%% of target</string>
     <string name="stability_failure_no_load">GPU load stayed at 0%% — stress failed to engage</string>
     <string name="stability_failure_root_required">Root mode is required for stability testing.</string>
@@ -849,5 +850,18 @@
     <!-- Per-point failure row format, used in the results list and dialog.
          %1$d = MHz, %2$s = localized reason. -->
     <string name="stability_fail_reason_fmt">FAIL — %1$d MHz: %2$s</string>
+    <string name="stability_mode_pinning">Root Pinning</string>
+    <string name="stability_mode_freerun">Free-run</string>
+    <string name="stability_metric_clock">Clock</string>
+    <string name="stability_metric_load">GPU Load</string>
+    <string name="stability_metric_temp">Temp</string>
+    <string name="stability_metric_peak_fmt">Peak %1$.1f°C</string>
+    <string name="stability_est_total_fmt">Est. total: %1$s</string>
+    <string name="stability_selected_count_fmt">%1$d / %2$d selected</string>
+    <string name="stability_select_top5">Top 5</string>
+    <string name="stability_live_badge">LIVE</string>
+    <string name="stability_overall_progress_fmt">Point %1$d / %2$d</string>
+    <string name="stability_passed_badge_fmt">%1$d / %2$d Passed</string>
 
+    <string name="dashboard_hardware_modules">Hardware Modules</string>
 </resources>

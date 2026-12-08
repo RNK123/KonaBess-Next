@@ -72,10 +72,11 @@ class SharedDtsViewModel @Inject constructor(
     private val _viewMode = MutableStateFlow(ViewMode.MAIN_EDITOR)
     val viewMode: StateFlow<ViewMode> = _viewMode.asStateFlow()
 
-    val gpuModelName: StateFlow<String> = repository.dtsLines
-        .map { lines ->
-            repository.extractGpuModelNameFast(lines)
-        }
+    private val _runtimeGpuModel = MutableStateFlow<String?>(null)
+
+    val gpuModelName: StateFlow<String> = combine(repository.dtsLines, _runtimeGpuModel) { lines, runtimeModel ->
+        repository.extractGpuModelNameFast(lines).ifBlank { runtimeModel.orEmpty() }
+    }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
@@ -93,6 +94,8 @@ class SharedDtsViewModel @Inject constructor(
     val bins: StateFlow<List<Bin>> = repository.bins
     val opps: StateFlow<List<Opp>> = repository.opps
     val memoryTables = repository.memoryTables
+    val ufsTables = repository.ufsTables
+    val gpuBandwidthTables = repository.gpuBandwidthTables
     val gmuTables = repository.gmuTables
     val ispTables = repository.ispTables
     val sdeLimits = repository.sdeLimits
@@ -101,6 +104,7 @@ class SharedDtsViewModel @Inject constructor(
     val detectedActiveBinIndex: StateFlow<Int> = _detectedActiveBinIndex.asStateFlow()
     private val _runtimeGpuFrequencies = MutableStateFlow<List<Long>>(emptyList())
     val runtimeGpuFrequencies: StateFlow<List<Long>> = _runtimeGpuFrequencies.asStateFlow()
+    private var activeBinJob: kotlinx.coroutines.Job? = null
 
     // Preview / Transient State
     private val _binOffsets = MutableStateFlow<Map<Int, Float>>(emptyMap())
@@ -185,24 +189,30 @@ class SharedDtsViewModel @Inject constructor(
                     return@launch
                 }
 
-                val lines = activeProvider.dtsLines.value
-                if (lines.isNotEmpty()) {
-                    kotlinx.coroutines.withTimeoutOrNull(3000) {
-                        if (activeProvider is GpuRepository) {
-                            (activeProvider as GpuRepository).bins.drop(1).first()
-                        }
+                val provider = activeProvider
+                val (origLines, origBins, loadedBinsSnapshot) = withContext(Dispatchers.Default) {
+                    val linesCopy = provider.dtsLines.value.toList()
+                    if (provider is GpuRepository) {
+                        val loaded = provider.bins.value
+                        Triple(linesCopy, deepCopyBins(loaded), loaded)
+                    } else {
+                        Triple(linesCopy, emptyList(), emptyList())
                     }
                 }
-
-                _originalDtsLines.value = activeProvider.dtsLines.value.toList()
-                if (activeProvider is GpuRepository) {
-                    val gpuRepo = activeProvider as GpuRepository
-                    _originalBins.value = deepCopyBins(gpuRepo.bins.value)
-                    detectActiveBinIndex(gpuRepo.bins.value)
+                _originalDtsLines.value = origLines
+                if (provider is GpuRepository) {
+                    _originalBins.value = origBins
+                    _runtimeGpuModel.value = deviceRepository.getRuntimeGpuModel()
+                    _isLoading.value = false
+                    _workbenchState.value = WorkbenchState.Ready
+                    activeBinJob?.cancel()
+                    activeBinJob = viewModelScope.launch {
+                        detectActiveBinIndex(loadedBinsSnapshot)
+                    }
+                } else {
+                    _isLoading.value = false
+                    _workbenchState.value = WorkbenchState.Ready
                 }
-
-                _isLoading.value = false
-                _workbenchState.value = WorkbenchState.Ready
             } catch (e: Exception) {
                 e.printStackTrace()
                 _isLoading.value = false
@@ -325,31 +335,14 @@ class SharedDtsViewModel @Inject constructor(
         val updates = mutableListOf<GpuRepository.ParameterUpdate>()
         val newFreqHz = freqMhz * 1_000_000L
 
-        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,gpu-freq", newFreqHz.toString()))
-        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "opp-hz", newFreqHz.toString()))
-        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,level", volt.toString()))
-        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,cx-level", volt.toString()))
-        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,vdd-level", volt.toString()))
-        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "opp-microvolt", volt.toString()))
+        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,gpu-freq", newFreqHz.toString(), onlyIfExists = true))
+        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "opp-hz", newFreqHz.toString(), onlyIfExists = true))
+        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,level", volt.toString(), onlyIfExists = true))
+        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,cx-level", volt.toString(), onlyIfExists = true))
+        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,vdd-level", volt.toString(), onlyIfExists = true))
+        updates.add(GpuRepository.ParameterUpdate(binIndex, levelIndex, "opp-microvolt", volt.toString(), onlyIfExists = true))
 
         repository.batchUpdateParameters(updates, "Set Bin $binIndex Level $levelIndex: ${freqMhz}MHz / $volt")
-    }
-
-    @Deprecated("Use updateBinLevel for atomic updates")
-    fun updateFrequency(binIndex: Int, levelIndex: Int, newFreqMhz: Int) {
-        val newFreq = newFreqMhz * 1_000_000L
-        repository.updateParameterInBin(binIndex, levelIndex, "qcom,gpu-freq", newFreq.toString(), "Set Bin $binIndex Level $levelIndex Freq to ${newFreqMhz}MHz")
-        repository.updateParameterInBin(binIndex, levelIndex, "opp-hz", newFreq.toString())
-    }
-
-    @Deprecated("Use updateBinLevel for atomic updates")
-    fun updateVoltage(binIndex: Int, levelIndex: Int, newVolt: Int) {
-         val updates = listOf(
-             GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,level", newVolt.toString()),
-             GpuRepository.ParameterUpdate(binIndex, levelIndex, "qcom,cx-level", newVolt.toString()),
-             GpuRepository.ParameterUpdate(binIndex, levelIndex, "opp-microvolt", newVolt.toString())
-         )
-         repository.batchUpdateParameters(updates, "Set Bin $binIndex Level $levelIndex Volt to ${newVolt}")
     }
 
     fun setBinOffset(binId: Int, offsetMhz: Float) {
@@ -371,8 +364,8 @@ class SharedDtsViewModel @Inject constructor(
             if (currentFreq > 0) {
                 val newFreq = currentFreq + (offsetMhz * 1_000_000L)
                 if (newFreq > 0) {
-                    updates.add(GpuRepository.ParameterUpdate(binIndex, i, "qcom,gpu-freq", newFreq.toString()))
-                    updates.add(GpuRepository.ParameterUpdate(binIndex, i, "opp-hz", newFreq.toString()))
+                    updates.add(GpuRepository.ParameterUpdate(binIndex, i, "qcom,gpu-freq", newFreq.toString(), onlyIfExists = true))
+                    updates.add(GpuRepository.ParameterUpdate(binIndex, i, "opp-hz", newFreq.toString(), onlyIfExists = true))
                 }
             }
         }
@@ -509,9 +502,10 @@ class SharedDtsViewModel @Inject constructor(
 
     private fun mapBinsToUiModels(bins: List<Bin>, offsets: Map<Int, Float> = emptyMap(), oppList: List<Opp> = emptyList()): Map<Int, List<LevelUiModel>> {
         val context = application.applicationContext
+        val unit = settingsRepository.getFrequencyUnit()
         return bins.mapIndexed { i, bin ->
             val offsetMhz = offsets[bin.id] ?: 0f
-            i to bin.levels.mapIndexedNotNull { j, lvl -> parseLevelToUi(j, lvl, context, offsetMhz, oppList) }
+            i to bin.levels.mapIndexedNotNull { j, lvl -> parseLevelToUi(j, lvl, context, unit, offsetMhz, oppList) }
         }.toMap()
     }
 
@@ -519,12 +513,7 @@ class SharedDtsViewModel @Inject constructor(
         return source.map { it.copyBin() }
     }
 
-    @Suppress("unused")
-    private fun mapBinsToUiModels(bins: List<Bin>): Map<Int, List<LevelUiModel>> {
-        return mapBinsToUiModels(bins, emptyMap(), emptyList())
-    }
-
-    private fun parseLevelToUi(index: Int, level: Level, context: android.content.Context, offsetMhz: Float = 0f, oppList: List<Opp> = emptyList()): LevelUiModel? {
+    private fun parseLevelToUi(index: Int, level: Level, context: android.content.Context, unit: Int, offsetMhz: Float = 0f, oppList: List<Opp> = emptyList()): LevelUiModel? {
         val freqRaw = level.frequency
         if (freqRaw <= 0) return null
 
@@ -533,9 +522,6 @@ class SharedDtsViewModel @Inject constructor(
         } else {
              freqRaw
         }
-
-        val unit = context.getSharedPreferences(SettingsViewModel.PREFS_NAME, 0)
-            .getInt(SettingsViewModel.KEY_FREQ_UNIT, SettingsViewModel.FREQ_UNIT_MHZ)
 
         val freqStr = com.ireddragonicy.konabessnext.utils.FrequencyFormatter.format(context, freqWithOffset, unit)
         val finalFreqStr = if (offsetMhz != 0f) "$freqStr*" else freqStr

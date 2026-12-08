@@ -9,7 +9,7 @@ import javax.inject.Singleton
 
 @Singleton
 class WindowBrightnessController @Inject constructor(
-    @ApplicationContext private val appContext: android.content.Context
+    @param:ApplicationContext private val appContext: android.content.Context
 ) {
 
     @Volatile private var window: android.view.Window? = null

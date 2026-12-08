@@ -20,8 +20,8 @@ import android.util.Log
  */
 object DtsEditorDebug {
     
-    /** Master switch — set to true to enable all debug logging */
-    var enabled = true
+    /** Master switch — enabled only in debug builds */
+    var enabled = com.ireddragonicy.konabessnext.BuildConfig.DEBUG
     
     private const val TAG = "DtsEditorDebug"
     

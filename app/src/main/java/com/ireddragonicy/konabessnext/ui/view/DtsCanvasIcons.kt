@@ -71,7 +71,6 @@ object DtsCanvasIcons {
                 is VectorGroup -> {
                     extractFromGroup(node, out)
                 }
-                else -> { /* skip */ }
             }
         }
     }

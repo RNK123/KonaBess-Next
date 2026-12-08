@@ -7,7 +7,7 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -31,6 +31,8 @@ private val GreenContainer = Color(0xFF9AF6B8)
 private val PinkPrimary = Color(0xFFB90063)
 private val PinkContainer = Color(0xFFFFD9E2)
 
+private val KonaBessTypography = Typography()
+
 @Composable
 fun KonaBessTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -43,7 +45,8 @@ fun KonaBessTheme(
     
     val effectiveDarkTheme = darkTheme
 
-    val colorScheme = when {
+    val colorScheme = remember(context, effectiveDarkTheme, isDynamicColor, colorPaletteId, isAmoledMode) {
+        when {
         isDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val scheme = if (effectiveDarkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
              if (effectiveDarkTheme && isAmoledMode) scheme.copy(background = Color.Black, surface = Color.Black) else scheme
@@ -152,11 +155,12 @@ fun KonaBessTheme(
                 baseScheme
             }
         }
+        }
     }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
+        LaunchedEffect(effectiveDarkTheme, isAmoledMode, colorScheme.surface) {
             val activity = view.context.findActivity()
             if (activity != null) {
                 @Suppress("DEPRECATION")
@@ -181,7 +185,7 @@ fun KonaBessTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = Typography(),
+        typography = KonaBessTypography,
         content = content
     )
 }

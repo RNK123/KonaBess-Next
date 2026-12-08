@@ -66,6 +66,7 @@ class TextEditorViewModel @Inject constructor(
     val lintErrors: StateFlow<List<DtsError>> = _lintErrors.asStateFlow()
     private var lintJob: Job? = null
     private var lintGeneration = 0L
+    private var lintEnabled = false
     
     @OptIn(ExperimentalCoroutinesApi::class)
     private val lintDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -74,10 +75,18 @@ class TextEditorViewModel @Inject constructor(
         startEditorContentSync()
     }
 
+    fun enableLinting() {
+        if (lintEnabled) return
+        lintEnabled = true
+        scheduleLint(dtsLines.value)
+    }
+
     private fun startEditorContentSync() {
         viewModelScope.launch {
             dtsLines.collect { lines ->
-                scheduleLint(lines)
+                if (lintEnabled) {
+                    scheduleLint(lines)
+                }
             }
         }
     }

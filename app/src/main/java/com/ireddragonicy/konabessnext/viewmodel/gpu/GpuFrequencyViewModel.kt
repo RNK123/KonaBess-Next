@@ -3,12 +3,9 @@ package com.ireddragonicy.konabessnext.viewmodel.gpu
 import com.ireddragonicy.konabessnext.viewmodel.common.UiState
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.asLiveData
 import androidx.lifecycle.viewModelScope
 import com.ireddragonicy.konabessnext.core.model.DomainResult
 import com.ireddragonicy.konabessnext.utils.UserMessageManager
-import android.widget.Toast
-import kotlinx.coroutines.Dispatchers
 import com.ireddragonicy.konabessnext.repository.GpuRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,11 +30,6 @@ class GpuFrequencyViewModel @Inject constructor(
 
     // Data Delegation
     val binsState = repository.bins.map { UiState.Success(it) }
-    val binsLiveData = binsState.asLiveData()
-    
-    val isDirtyLiveData = repository.isDirty.asLiveData()
-    val canUndoLiveData = repository.canUndo.asLiveData()
-    val canRedoLiveData = repository.canRedo.asLiveData()
     
     val isDirty = repository.isDirty
     val canUndo = repository.canUndo

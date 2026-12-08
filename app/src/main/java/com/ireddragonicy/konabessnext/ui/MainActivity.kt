@@ -1,13 +1,9 @@
 package com.ireddragonicy.konabessnext.ui
 
-
-import com.ireddragonicy.konabessnext.viewmodel.common.UiState
-
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,28 +14,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.ireddragonicy.konabessnext.R
 import com.ireddragonicy.konabessnext.core.system.WindowBrightnessController
-import com.ireddragonicy.konabessnext.ui.compose.MainNavigationBar
-import com.ireddragonicy.konabessnext.ui.navigation.AppDestinations
 import com.ireddragonicy.konabessnext.ui.navigation.AppNavGraph
 import com.ireddragonicy.konabessnext.ui.theme.KonaBessTheme
 import com.ireddragonicy.konabessnext.utils.LocaleUtil
 import com.ireddragonicy.konabessnext.viewmodel.*
-import com.ireddragonicy.konabessnext.viewmodel.common.*
-import com.ireddragonicy.konabessnext.viewmodel.gpu.*
-import com.ireddragonicy.konabessnext.viewmodel.memory.*
-import com.ireddragonicy.konabessnext.viewmodel.display.*
-import com.ireddragonicy.konabessnext.viewmodel.isp.*
-import com.ireddragonicy.konabessnext.viewmodel.editor.*
+import com.ireddragonicy.konabessnext.viewmodel.common.UiState
+import com.ireddragonicy.konabessnext.viewmodel.gpu.GpuFrequencyViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -49,7 +37,6 @@ class MainActivity : ComponentActivity() {
     private val deviceViewModel: DeviceViewModel by viewModels()
     private val gpuFrequencyViewModel: GpuFrequencyViewModel by viewModels()
     private val sharedViewModel: SharedDtsViewModel by viewModels()
-    private val displayViewModel: DisplayViewModel by viewModels()
     private val settingsViewModel: SettingsViewModel by viewModels()
     private val importExportViewModel: ImportExportViewModel by viewModels()
 
@@ -78,16 +65,16 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val uiState by settingsViewModel.uiState.collectAsState()
+            val themeConfig by settingsViewModel.themeConfig.collectAsState()
             
             // Calculate Theme Params
-            val darkTheme = when (uiState.themeMode) {
+            val darkTheme = when (themeConfig.themeMode) {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             
-            val paletteId = when (uiState.colorPalette) {
+            val paletteId = when (themeConfig.colorPalette) {
                 "Blue" -> SettingsViewModel.PALETTE_BLUE
                 "Green" -> SettingsViewModel.PALETTE_GREEN
                 "Pink" -> SettingsViewModel.PALETTE_PINK
@@ -97,9 +84,9 @@ class MainActivity : ComponentActivity() {
 
             KonaBessTheme(
                 darkTheme = darkTheme,
-                isDynamicColor = uiState.isDynamicColor,
+                isDynamicColor = themeConfig.isDynamicColor,
                 colorPaletteId = paletteId,
-                isAmoledMode = uiState.isAmoledMode
+                isAmoledMode = themeConfig.isAmoledMode
             ) {
                 val navController = rememberNavController()
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -110,7 +97,6 @@ class MainActivity : ComponentActivity() {
                     deviceViewModel = deviceViewModel,
                     gpuFrequencyViewModel = gpuFrequencyViewModel,
                     sharedViewModel = sharedViewModel,
-                    displayViewModel = displayViewModel,
                     settingsViewModel = settingsViewModel,
                     importExportViewModel = importExportViewModel,
                     snackbarHostState = snackbarHostState,

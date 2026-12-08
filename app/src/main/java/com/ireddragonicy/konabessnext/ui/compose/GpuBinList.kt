@@ -24,8 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.ireddragonicy.konabessnext.viewmodel.common.UiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,82 +52,62 @@ fun GpuBinList(
     
     // Copy Dialog State
     var showCopyDialogForSource by remember { mutableStateOf<Int?>(null) }
-    var confirmCopyTarget by remember { mutableStateOf<Int?>(null) }
+    var pendingCopySource by remember { mutableStateOf<Int?>(null) }
+    var pendingCopyTarget by remember { mutableStateOf<Int?>(null) }
     
-    // Icons
-    val iconBack = painterResource(R.drawable.ic_arrow_back)
-    val iconHelp = painterResource(R.drawable.ic_help)
+    val iconFrequency = rememberVectorPainter(Icons.Rounded.Speed)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Header with Back button (like GpuLevelList)
-        Surface(
-            tonalElevation = 3.dp,
-            shadowElevation = 3.dp,
-            modifier = Modifier.zIndex(1f)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f),
-                    shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                ) {
-                    Icon(iconBack, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.btn_back))
-                }
-                IconButton(
+        SubScreenTopBar(
+            title = stringResource(R.string.frequency_table),
+            onBack = onBack,
+            actions = {
+                FilledTonalIconButton(
                     onClick = { showMultiBinHelp = true },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = MaterialTheme.shapes.medium
-                        )
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
-                        painter = iconHelp,
+                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
                         contentDescription = stringResource(R.string.gpu_bin_help_icon_desc),
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-        }
+        )
 
         // Content
-        Crossfade(targetState = state, label = "GpuBinListState") { uiState ->
-            when (uiState) {
-                is UiState.Loading -> {
+        val stateKind = when (state) {
+            is UiState.Loading -> 0
+            is UiState.Error -> 1
+            is UiState.Success -> 2
+        }
+        Crossfade(targetState = stateKind, label = "GpuBinListState") { kind ->
+            when (kind) {
+                0 -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 }
-                is UiState.Error -> {
+                1 -> {
+                    val errState = state as? UiState.Error ?: return@Crossfade
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_search),
+                                imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
-                                modifier = Modifier.size(48.dp).padding(bottom = 16.dp),
+                                modifier = Modifier.size(48.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = uiState.message.asString(),
+                                text = errState.message.asString(),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -132,21 +118,19 @@ fun GpuBinList(
                         }
                     }
                 }
-                is UiState.Success -> {
-                    val bins = uiState.data
+                else -> {
+                    val bins = (state as? UiState.Success)?.data.orEmpty()
                     if (bins.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(stringResource(R.string.no_gpu_tables_found))
                         }
                     } else {
                         LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp),
+                            modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp)
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp)
                         ) {
-                            itemsIndexed(bins) { index, bin ->
+                            itemsIndexed(bins, key = { _, bin -> bin.id }) { index, bin ->
                                 val realBinId = extractRealBinId(bin)
 
                                 val binName = remember(realBinId, context, chipDef) {
@@ -157,9 +141,23 @@ fun GpuBinList(
                                     }
                                 }
 
+                                val binSubtitle = remember(bin, context) {
+                                    val countText = context.getString(R.string.levels_count_format, bin.levels.size.toString())
+                                    val freqsMhz = bin.levels.mapNotNull { lvl ->
+                                        lvl.frequency.takeIf { it > 0L }?.let { (it / 1_000_000L).toInt() }
+                                    }
+                                    if (freqsMhz.isNotEmpty()) {
+                                        "$countText · ${freqsMhz.min()} – ${freqsMhz.max()} MHz"
+                                    } else {
+                                        countText
+                                    }
+                                }
+
                                 BinItemCard(
                                     name = binName,
+                                    subtitle = binSubtitle,
                                     isActive = index == activeBinIndex,
+                                    iconFrequency = iconFrequency,
                                     onClick = { onBinClick(index) },
                                     onCopyClick = { showCopyDialogForSource = index }
                                 )
@@ -221,73 +219,6 @@ fun GpuBinList(
             }
         }
     }
-
-    if (showCopyDialogForSource != null) {
-        val sourceIndex = showCopyDialogForSource!!
-        AlertDialog(
-            onDismissRequest = { showCopyDialogForSource = null },
-            title = { Text(stringResource(R.string.copy_bin_to)) },
-            text = {
-                val availableTargets = binsForHelp.mapIndexedNotNull { i, bin -> 
-                    if (i != sourceIndex) i to bin else null 
-                }
-                
-                if (availableTargets.isEmpty()) {
-                    Text("No other bins available.")
-                } else {
-                    LazyColumn {
-                        items(availableTargets.size) { i ->
-                            val targetPair = availableTargets[i]
-                            val targetIndex = targetPair.first
-                            val targetBin = targetPair.second
-                            val realBinId = extractRealBinId(targetBin)
-                            val binName = try {
-                                ChipStringHelper.convertBins(realBinId, context, chipDef)
-                            } catch (e: Exception) {
-                                context.getString(R.string.bin_id_format, realBinId)
-                            }
-                            
-                            Surface(
-                                onClick = {
-                                    confirmCopyTarget = targetIndex
-                                    showCopyDialogForSource = null
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = MaterialTheme.shapes.small
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(16.dp))
-                                    Text(binName)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showCopyDialogForSource = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
-
-    if (confirmCopyTarget != null) {
-        val targetIndex = confirmCopyTarget!!
-        val sourceIndex = showCopyDialogForSource ?: -1 // Just in case, handled below
-        // We need sourceIndex. Since we nulled it, we should have stored it. 
-        // Let's fix that state handling.
-    }
-
-    // Fixed State handling for confirmation
-    var pendingCopySource by remember { mutableStateOf<Int?>(null) }
-    var pendingCopyTarget by remember { mutableStateOf<Int?>(null) }
 
     if (showCopyDialogForSource != null) {
         val sourceIndex = showCopyDialogForSource!!
@@ -382,7 +313,9 @@ fun GpuBinList(
 @Composable
 private fun BinItemCard(
     name: String,
+    subtitle: String,
     isActive: Boolean,
+    iconFrequency: androidx.compose.ui.graphics.painter.Painter,
     onClick: () -> Unit,
     onCopyClick: () -> Unit
 ) {
@@ -391,6 +324,7 @@ private fun BinItemCard(
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isActive) {
                 MaterialTheme.colorScheme.primaryContainer
@@ -401,47 +335,72 @@ private fun BinItemCard(
         border = if (isActive) {
             BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
         } else {
-            null
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
         },
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
             modifier = Modifier
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_frequency),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.width(16.dp))
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = if (isActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = iconFrequency,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = name,
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isActive) {
                     Surface(
                         color = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
-                        shape = MaterialTheme.shapes.small
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.active_bin_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                 }
                 
                 Box {
-                    IconButton(onClick = { expanded = true }) {
+                    IconButton(
+                        onClick = { expanded = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     DropdownMenu(
@@ -554,7 +513,7 @@ private fun formatFrequencyPreview(values: List<Long>, unavailableText: String, 
     return if (values.size > limit) "$preview, ... (${values.size} total)" else preview
 }
 
-private fun extractRealBinId(bin: Bin): Int {
+internal fun extractRealBinId(bin: Bin): Int {
     val speedBinLine = bin.header.find { it.contains("qcom,speed-bin") } ?: return bin.id
     val extracted = DtsHelper.extractLongValue(speedBinLine)
     return if (extracted != -1L) extracted.toInt() else bin.id

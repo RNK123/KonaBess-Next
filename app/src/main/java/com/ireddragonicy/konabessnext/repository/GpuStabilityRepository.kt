@@ -46,23 +46,11 @@ class GpuStabilityRepository @Inject constructor(
     companion object {
         private const val TAG = "GpuStabilityRepo"
 
-        /** sysfs paths probed for the Adreno devfreq node. Mirrors [DeviceRepository.getRunTimeGpuFrequencies]. */
-        val PROBE_COMMANDS: List<String> = listOf(
-            "cat /sys/class/kgsl/kgsl-3d0/frequencies",
-            "cat /sys/class/kgsl/kgsl-3d0/available_frequencies",
-            "cat /sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies",
-            "cat /sys/devices/platform/soc/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/frequencies",
-            "cat /sys/devices/platform/soc/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/available_frequencies",
-            "cat /sys/devices/platform/soc@0/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/frequencies",
-            "cat /sys/devices/platform/*.qcom,kgsl-3d0/kgsl/kgsl-3d0/frequencies",
-        )
+        /** Sysfs paths probed for the active Adreno frequency table. */
+        val PROBE_COMMANDS: List<String> = RuntimeGpuFrequencyProbe.candidates.map { it.command }
 
-        /** sysfs paths for the per-frequency governor / min / max knobs. */
-        val GOV_NODE_CANDIDATES: List<String> = listOf(
-            "/sys/class/kgsl/kgsl-3d0/devfreq",
-            "/sys/devices/platform/soc/soc:qcom,kgsl-3d0/devfreq",
-            "/sys/devices/platform/soc/*.qcom,kgsl-3d0/devfreq",
-        )
+        /** Kept public for diagnostics and compatibility with existing callers. */
+        val GOV_NODE_CANDIDATES: List<String> = RuntimeGpuFrequencyLock.devfreqBasePatterns
 
         /** Cat paths used to read GPU samples. We try a list of candidate paths
          *  because different kernels expose them in slightly different places. */
@@ -83,6 +71,7 @@ class GpuStabilityRepository @Inject constructor(
             "/sys/class/devfreq/*/busy",
         )
         val TEMP_FALLBACK_PATH = "/sys/class/kgsl/kgsl-3d0/temp"
+        const val GPU_FAULTS_PATH = "/sys/class/kgsl/kgsl-3d0/gpufaults"
         val THERMAL_ZONE_CMDS: List<String> = listOf(
             "cat /sys/class/thermal/thermal_zone0/temp",
             "cat /sys/class/thermal/thermal_zone1/temp",
@@ -98,22 +87,22 @@ class GpuStabilityRepository @Inject constructor(
 
     /** Snapshot of the values we overwrote, used to restore on stop. */
     private data class OriginalLimits(
+        val target: GpuFrequencyLockTarget,
         val governor: String?,
-        val minFreqHz: Long?,
-        val maxFreqHz: Long?,
-        val nodeDir: String?,
+        val minValue: Long?,
+        val maxValue: Long?,
     )
 
     private val _events = MutableSharedFlow<TestEvent>(extraBufferCapacity = 16)
     private val _running = MutableStateFlow(false)
-    private var currentJob: Job? = null
-    private var lastSeenRenderError: Int? = null
-    private var originalLimits: OriginalLimits? = null
+    @Volatile private var lastSeenRenderError: Int? = null
+    @Volatile private var originalLimits: OriginalLimits? = null
 
     @Volatile private var resolvedCurFreqPath: String? = null
     @Volatile private var resolvedBusyPath: String? = null
     @Volatile private var resolvedTempPath: String? = null
     @Volatile private var resolvedTempCommand: String? = null
+    @Volatile private var tempProbeDone: Boolean = false
 
     val events: Flow<TestEvent> = _events.asSharedFlow()
     val isRunning: Boolean get() = _running.value
@@ -126,15 +115,15 @@ class GpuStabilityRepository @Inject constructor(
         if (!shellExecutor.isRootMode) {
             return@withContext DomainResult.Failure(AppError.RootAccessError())
         }
-        for (command in PROBE_COMMANDS) {
+        for (candidate in RuntimeGpuFrequencyProbe.candidates) {
             val output = try {
-                shellExecutor.execForOutput(command)
+                shellExecutor.execForOutput(candidate.command)
             } catch (_: SecurityException) {
                 continue
             } catch (_: Exception) {
                 continue
             }
-            val parsed = parseFrequencyList(output)
+            val parsed = RuntimeGpuFrequencyProbe.parse(output, candidate)
             if (parsed.isNotEmpty()) {
                 return@withContext DomainResult.Success(parsed.sorted())
             }
@@ -180,18 +169,18 @@ class GpuStabilityRepository @Inject constructor(
             publish(TestEvent.Failed(FailureReason.NoFrequencies))
             return@flow
         }
-        val nodeDir = resolveGovernorNode() ?: run {
+        val lockTarget = RuntimeGpuFrequencyLock.resolve(shellExecutor) ?: run {
             publish(TestEvent.Failed(FailureReason.DevfreqNodeMissing))
             return@flow
         }
-        val original = readOriginalLimits(nodeDir)
+        val original = readOriginalLimits(lockTarget)
         originalLimits = original
         _running.value = true
         try {
             for (target in candidates) {
                 if (!_running.value) break
                 val pointResult = testFrequency(
-                    nodeDir = nodeDir,
+                    lockTarget = lockTarget,
                     targetFreqHz = target,
                     durationSec = state.durationPerPointSec,
                     throttleRatioPct = state.throttlingRatioPct,
@@ -211,7 +200,7 @@ class GpuStabilityRepository @Inject constructor(
             throw ce
         } finally {
             _running.value = false
-            withContext(NonCancellable) { restoreLimits(original, nodeDir) }
+            withContext(NonCancellable) { restoreLimits(original) }
             originalLimits = null
         }
     }.flowOn(Dispatchers.IO)
@@ -268,12 +257,9 @@ class GpuStabilityRepository @Inject constructor(
      */
     suspend fun cancelTest() = withContext(Dispatchers.IO) {
         _running.value = false
-        currentJob?.cancel()
-        currentJob = null
         val orig = originalLimits
-        val nodeDir = orig?.nodeDir ?: resolveGovernorNode()
-        if (orig != null && nodeDir != null) {
-            restoreLimits(orig, nodeDir)
+        if (orig != null) {
+            restoreLimits(orig)
         }
         originalLimits = null
     }
@@ -282,13 +268,33 @@ class GpuStabilityRepository @Inject constructor(
      * Try to lock the GPU at [targetFreqHz]. Returns true on success. Used by callers
      * (and tests) that want to drive a single frequency manually.
      */
-    suspend fun pinFrequency(nodeDir: String, targetFreqHz: Long): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun pinFrequency(
+        lockTarget: GpuFrequencyLockTarget,
+        targetFreqHz: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
         if (!shellExecutor.isRootMode) return@withContext false
-        shellExecutor.execAndCheck(
-            "echo performance > $nodeDir/governor",
-            "echo $targetFreqHz > $nodeDir/min_freq",
-            "echo $targetFreqHz > $nodeDir/max_freq",
+        val targetValue = lockTarget.rawValueForHz(targetFreqHz) ?: return@withContext false
+        val current = readRawLimits(lockTarget) ?: return@withContext false
+
+        // Min == max is sufficient to pin devfreq. Switching governor is a
+        // best-effort optimization because several vendor kernels expose a
+        // read-only or restricted governor while still allowing range writes.
+        lockTarget.governorPath?.let {
+            runCatching { shellExecutor.execAndCheck("echo performance > '$it'") }
+        }
+        val commands = RuntimeGpuFrequencyLock.buildTransitionCommands(
+            target = lockTarget,
+            currentMin = current.first,
+            currentMax = current.second,
+            requestedMin = targetValue,
+            requestedMax = targetValue,
         )
+        if (commands.isEmpty() && current != (targetValue to targetValue)) return@withContext false
+        if (commands.isNotEmpty() && !shellExecutor.execAndCheck(*commands.toTypedArray())) {
+            return@withContext false
+        }
+
+        readRawLimits(lockTarget) == (targetValue to targetValue)
     }
 
     /**
@@ -296,25 +302,41 @@ class GpuStabilityRepository @Inject constructor(
      * `NonCancellable` context, even when the sweep is cancelled, so we don't leave
      * the GPU pinned to a single frequency.
      */
-    private suspend fun restoreLimits(original: OriginalLimits, nodeDir: String) = withContext(Dispatchers.IO) {
+    private suspend fun restoreLimits(original: OriginalLimits) = withContext(Dispatchers.IO) {
         if (!shellExecutor.isRootMode) return@withContext
         try {
-            original.minFreqHz?.let { shellExecutor.execAndCheck("echo $it > $nodeDir/min_freq") }
-            original.maxFreqHz?.let { shellExecutor.execAndCheck("echo $it > $nodeDir/max_freq") }
-            original.governor?.let { shellExecutor.execAndCheck("echo '$it' > $nodeDir/governor") }
+            val requestedMin = original.minValue
+            val requestedMax = original.maxValue
+            val current = readRawLimits(original.target)
+            if (requestedMin != null && requestedMax != null && current != null) {
+                val commands = RuntimeGpuFrequencyLock.buildTransitionCommands(
+                    target = original.target,
+                    currentMin = current.first,
+                    currentMax = current.second,
+                    requestedMin = requestedMin,
+                    requestedMax = requestedMax,
+                )
+                if (commands.isNotEmpty()) shellExecutor.execAndCheck(*commands.toTypedArray())
+            }
+            val governorPath = original.target.governorPath
+            if (governorPath != null) {
+                original.governor?.let {
+                    shellExecutor.execAndCheck("echo '$it' > '$governorPath'")
+                }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "restoreLimits failed: ${e.message}")
         }
     }
 
     private suspend fun testFrequency(
-        nodeDir: String,
+        lockTarget: GpuFrequencyLockTarget,
         targetFreqHz: Long,
         durationSec: Int,
         throttleRatioPct: Int,
         onSample: suspend (GpuSample) -> Unit = {},
     ): FreqPointResult {
-        val pinned = pinFrequency(nodeDir, targetFreqHz)
+        val pinned = pinFrequency(lockTarget, targetFreqHz)
         if (!pinned) {
             return FreqPointResult(
                 targetFreqHz = targetFreqHz,
@@ -327,8 +349,8 @@ class GpuStabilityRepository @Inject constructor(
         // Errors observed during the previous point should not bleed into this one.
         // (We clear at the *end* of the point instead, so the caller can pre-set
         // an error code in tests without having to coordinate with timing.)
+        val baselineFaults = readTotalGpuFaults()
         val samples = mutableListOf<GpuSample>()
-        var lastSeenErrorInPoint: Int? = null
         var throttleStreak = 0
         var noLoadStreak = 0
         val startMs = System.currentTimeMillis()
@@ -342,14 +364,17 @@ class GpuStabilityRepository @Inject constructor(
             val now = System.currentTimeMillis()
             val sleepMs = (tickMs + sec * 1000L) - now
             if (sleepMs > 0) delay(sleepMs)
-            val sample = readSample(targetFreqHz)
+            val (sample, currentFaults) = readSample(targetFreqHz)
             samples += sample
             // Stream this sample up to the caller (the ViewModel appends it to
             // currentSamples so the chart updates in real time).
             onSample(sample)
+            if (baselineFaults != null && currentFaults != null && currentFaults > baselineFaults) {
+                failureReason = FailureReason.GpuHardwareFault((currentFaults - baselineFaults).toInt())
+                break
+            }
             val renderErr = lastSeenRenderError
             if (renderErr != null && renderErr != 0) {
-                lastSeenErrorInPoint = renderErr
                 failureReason = FailureReason.RendererGlError("0x${Integer.toHexString(renderErr)}")
                 break
             }
@@ -386,13 +411,23 @@ class GpuStabilityRepository @Inject constructor(
         )
     }
 
-    private suspend fun readSample(targetFreqHz: Long): GpuSample {
+    private suspend fun readTotalGpuFaults(): Long? {
+        val raw = shellExecutor.execForOutput("cat '$GPU_FAULTS_PATH' 2>/dev/null || echo \"\"")
+            .firstOrNull()
+        return parseTotalGpuFaults(raw)
+    }
+
+    private suspend fun readSample(targetFreqHz: Long): Pair<GpuSample, Long?> {
         val curFreqPath = resolvedCurFreqPath ?: resolveFirstWorkingPath(CUR_FREQ_PATHS, asLong = true)
             ?.also { resolvedCurFreqPath = it }
         val busyPath = resolvedBusyPath ?: resolveFirstWorkingPath(BUSY_PATHS, asLong = false)
             ?.also { resolvedBusyPath = it }
+        if (!tempProbeDone) {
+            resolvedTempCommand = pickTemperatureCommand()
+            tempProbeDone = true
+        }
         val tempPath = resolvedTempPath
-        val tempCmd = resolvedTempCommand ?: pickTemperatureCommand()?.also { resolvedTempCommand = it }
+        val tempCmd = resolvedTempCommand
         val sb = StringBuilder()
         sb.append("cat '").append(curFreqPath ?: "/dev/null").append("' 2>/dev/null; ")
         if (busyPath != null) {
@@ -406,7 +441,10 @@ class GpuStabilityRepository @Inject constructor(
             sb.append("cat '").append(tempPath).append("' 2>/dev/null; ")
         } else if (tempCmd != null) {
             sb.append(tempCmd).append(" 2>/dev/null; ")
+        } else {
+            sb.append("echo 0; ")
         }
+        sb.append("cat '").append(GPU_FAULTS_PATH).append("' 2>/dev/null || echo \"\"")
         val raw = shellExecutor.execForOutput(sb.toString())
 
         val curFreq = raw.getOrNull(0)?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: 0L
@@ -415,6 +453,7 @@ class GpuStabilityRepository @Inject constructor(
         val temp = if (tempRaw != null && tempRaw > 0L) {
             if (tempRaw > 1000L) tempRaw / 1000f else tempRaw.toFloat()
         } else null
+        val faults = parseTotalGpuFaults(raw.getOrNull(3))
 
         return GpuSample(
             timestampMs = System.currentTimeMillis(),
@@ -424,7 +463,7 @@ class GpuStabilityRepository @Inject constructor(
             temperatureC = temp,
             throttled = curFreq in 1..(targetFreqHz - 1),
             renderErrorCode = lastSeenRenderError?.takeIf { it != 0 },
-        )
+        ) to faults
     }
 
     private suspend fun resolveFirstWorkingPath(paths: List<String>, asLong: Boolean): String? {
@@ -457,48 +496,28 @@ class GpuStabilityRepository @Inject constructor(
         return null
     }
 
-    private suspend fun resolveGovernorNode(): String? {
-        for (candidate in GOV_NODE_CANDIDATES) {
-            if (candidate.contains('*')) {
-                // glob, only valid through shell — use `ls` style probe
-                val out = shellExecutor.execForOutput("ls -d $candidate 2>/dev/null").firstOrNull()
-                if (!out.isNullOrBlank()) return out.trim()
-            } else if (shellExecutor.execAndCheck("[ -d '$candidate' ]")) {
-                return candidate
-            }
+    private suspend fun readRawLimits(target: GpuFrequencyLockTarget): Pair<Long, Long>? {
+        val output = shellExecutor.execForOutput("cat '${target.minPath}'; cat '${target.maxPath}'")
+        val minValue = output.getOrNull(0)?.trim()?.toLongOrNull()
+        val maxValue = output.getOrNull(1)?.trim()?.toLongOrNull()
+        return if (minValue != null && maxValue != null && minValue > 0L && minValue <= maxValue) {
+            minValue to maxValue
+        } else {
+            null
         }
-        return null
     }
 
-    private suspend fun readOriginalLimits(nodeDir: String): OriginalLimits = withContext(Dispatchers.IO) {
+    private suspend fun readOriginalLimits(target: GpuFrequencyLockTarget): OriginalLimits = withContext(Dispatchers.IO) {
+        val limits = readRawLimits(target)
         OriginalLimits(
-            governor = shellExecutor.execForOutput("cat $nodeDir/governor")
-                .firstOrNull()?.trim()?.ifEmpty { null },
-            minFreqHz = shellExecutor.execForOutput("cat $nodeDir/min_freq")
-                .firstOrNull()?.trim()?.toLongOrNull(),
-            maxFreqHz = shellExecutor.execForOutput("cat $nodeDir/max_freq")
-                .firstOrNull()?.trim()?.toLongOrNull(),
-            nodeDir = nodeDir,
+            target = target,
+            governor = target.governorPath?.let { path ->
+                shellExecutor.execForOutput("cat '$path'")
+                    .firstOrNull()?.trim()?.ifEmpty { null }
+            },
+            minValue = limits?.first,
+            maxValue = limits?.second,
         )
-    }
-
-    private fun parseFrequencyList(lines: List<String>): List<Long> {
-        if (lines.isEmpty()) return emptyList()
-        return lines.asSequence()
-            .flatMap { line ->
-                line.replace(",", " ")
-                    .split(Regex("\\s+"))
-                    .asSequence()
-            }
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .mapNotNull { token ->
-                if (token.startsWith("0x", ignoreCase = true)) token.substring(2).toLongOrNull(16)
-                else token.toLongOrNull()
-            }
-            .filter { it > 0L }
-            .toList()
-            .distinct()
     }
 
     /**
@@ -524,9 +543,17 @@ class GpuStabilityRepository @Inject constructor(
  *  - "99.5%" (decimal + percent sign)
  * Returns null for any input that doesn't contain a leading 0..100 integer.
  */
+private val WHITESPACE_REGEX = Regex("\\s+")
+
+internal fun parseTotalGpuFaults(raw: String?): Long? {
+    if (raw.isNullOrBlank()) return null
+    val parts = raw.trim().split(WHITESPACE_REGEX).mapNotNull { it.toLongOrNull() }
+    return if (parts.isEmpty()) null else parts.sum()
+}
+
 internal fun parsePercentInt(raw: String?): Int? {
     if (raw.isNullOrBlank()) return null
-    val firstToken = raw.trim().split(Regex("\\s+")).firstOrNull() ?: return null
+    val firstToken = raw.trim().split(WHITESPACE_REGEX).firstOrNull() ?: return null
     val digits = firstToken.trimEnd('%').trim()
     // Strip a trailing decimal fraction so "99.5" / "99.5%" map to 99.
     val intPart = digits.substringBefore('.')

@@ -75,7 +75,7 @@ fun ErrorDialog(
                 Text(dismissText, color = MaterialTheme.colorScheme.error)
             }
         },
-        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.1f)
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     )
 }
 

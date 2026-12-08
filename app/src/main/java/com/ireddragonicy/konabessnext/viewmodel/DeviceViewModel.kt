@@ -292,9 +292,69 @@ class DeviceViewModel @Inject constructor(
         }
     }
 
-    fun detectChipset() {
-        _detectionState.value = UiState.Loading
+    fun detectChipset(allowInstantCache: Boolean = true) {
         viewModelScope.launch {
+            if (allowInstantCache && isRootMode) {
+                val cachedDtbs = repository.tryRestoreCachedScan()
+                if (!cachedDtbs.isNullOrEmpty()) {
+                    val activeDtb = if (repository.activeDtbId != -1) {
+                        cachedDtbs.find { it.id == repository.activeDtbId }
+                    } else null
+                    if (activeDtb != null && activeDtb.type.strategyType.isNotEmpty()) {
+                        syncPartitionState()
+                        _activeDtbId.value = repository.activeDtbId
+                        _detectionState.value = UiState.Success(cachedDtbs)
+                        _isFilesExtracted.value = true
+                        selectChipset(activeDtb)
+                        _dataReloadTrigger.value++
+                    } else {
+                        finalizeDetection(cachedDtbs)
+                    }
+
+                    // Silently verify live partition SHA-256 in the background
+                    when (val setupResult = repository.setupEnv()) {
+                        is DomainResult.Failure -> {
+                            Log.w(TAG, "Background env setup failed: ${setupResult.error.message}")
+                            return@launch
+                        }
+                        is DomainResult.Success -> Unit
+                    }
+                    when (val bootPullResult = repository.getBootImage()) {
+                        is DomainResult.Failure -> {
+                            Log.w(TAG, "Background boot check failed: ${bootPullResult.error.message}")
+                            return@launch
+                        }
+                        is DomainResult.Success -> Unit
+                    }
+                    syncPartitionState()
+                    if (repository.isUnpackCacheValid(repository.selectedPartition)) {
+                        return@launch
+                    }
+                    // Partition changed externally — refresh silently
+                    if (repository.bootImage2dts() is DomainResult.Success) {
+                        val checkResult = repository.checkDevice()
+                        if (checkResult is DomainResult.Success && checkResult.data.isNotEmpty()) {
+                            val freshDtbs = checkResult.data
+                            val freshActive = if (repository.activeDtbId != -1) {
+                                freshDtbs.find { it.id == repository.activeDtbId }
+                            } else null
+                            if (freshActive != null && freshActive.type.strategyType.isNotEmpty()) {
+                                syncPartitionState()
+                                _activeDtbId.value = repository.activeDtbId
+                                _detectionState.value = UiState.Success(freshDtbs)
+                                _isFilesExtracted.value = true
+                                selectChipset(freshActive)
+                                _dataReloadTrigger.value++
+                            } else {
+                                finalizeDetection(freshDtbs)
+                            }
+                        }
+                    }
+                    return@launch
+                }
+            }
+
+            _detectionState.value = UiState.Loading
             when (val setupResult = repository.setupEnv()) {
                 is DomainResult.Failure -> {
                     Log.e(TAG, "Environment setup failed: ${setupResult.error.message}", setupResult.error.cause)

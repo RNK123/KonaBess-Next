@@ -11,6 +11,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,16 +30,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,8 +55,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +81,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.ireddragonicy.konabessnext.R
@@ -88,17 +104,30 @@ fun GpuLevelList(
     onOpenCurveEditor: () -> Unit
 ) {
     // Pre-load resources once at the top level.
-    val iconCopy = painterResource(R.drawable.ic_copy)
-    val iconBusFreq = painterResource(R.drawable.ic_bus_freq)
-    val iconMin = painterResource(R.drawable.ic_arrow_downward)
-    val iconMax = painterResource(R.drawable.ic_arrow_upward)
-    val iconLevel = painterResource(R.drawable.ic_tune)
-    val iconVolt = painterResource(R.drawable.ic_voltage)
-    val iconMenu = rememberVectorPainter(Icons.Default.Menu)
-    val iconDelete = rememberVectorPainter(Icons.Default.Delete)
+    val iconCopy = rememberVectorPainter(Icons.Rounded.ContentCopy)
+    val iconBusFreq = rememberVectorPainter(Icons.Rounded.Memory)
+    val iconMin = rememberVectorPainter(Icons.Rounded.ArrowDownward)
+    val iconMax = rememberVectorPainter(Icons.Rounded.ArrowUpward)
+    val iconLevel = rememberVectorPainter(Icons.Rounded.Tune)
+    val iconVolt = rememberVectorPainter(Icons.Rounded.Bolt)
+    val iconMenu = rememberVectorPainter(Icons.Rounded.DragIndicator)
+    val iconDelete = rememberVectorPainter(Icons.Rounded.DeleteOutline)
     val iconAdd = rememberVectorPainter(Icons.Default.Add)
-    val iconBack = rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack)
-    val iconEdit = rememberVectorPainter(Icons.Filled.Edit)
+
+    val cardResources = remember(
+        iconCopy, iconBusFreq, iconMin, iconMax, iconLevel, iconVolt, iconMenu, iconDelete
+    ) {
+        LevelCardResources(
+            iconCopy = iconCopy,
+            iconBusFreq = iconBusFreq,
+            iconMin = iconMin,
+            iconMax = iconMax,
+            iconLevel = iconLevel,
+            iconVolt = iconVolt,
+            iconMenu = iconMenu,
+            iconDelete = iconDelete
+        )
+    }
 
     val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
@@ -113,14 +142,14 @@ fun GpuLevelList(
     val displayItems = remember {
         mutableStateListOf<AnimatedLevelItem>().apply { addAll(initialDisplayItems) }
     }
-    var nextStableId by remember { mutableStateOf(initialDisplayItems.size.toLong()) }
-    var nextPulseToken by remember { mutableStateOf(0) }
+    var nextStableId by remember { mutableLongStateOf(initialDisplayItems.size.toLong()) }
+    var nextPulseToken by remember { mutableIntStateOf(0) }
     var pendingInsertAction by remember { mutableStateOf<PendingInsertAction?>(null) }
 
     // Drag state.
-    var draggingItemId by remember { mutableStateOf(NO_DRAG_ID) }
-    var draggingItemOffset by remember { mutableStateOf(0f) }
-    var draggingStartOriginalIndex by remember { mutableStateOf(-1) }
+    var draggingItemId by remember { mutableLongStateOf(NO_DRAG_ID) }
+    var draggingItemOffset by remember { mutableFloatStateOf(0f) }
+    var draggingStartOriginalIndex by remember { mutableIntStateOf(-1) }
 
     // Fixed thresholds (avoids costly runtime measuring).
     val density = LocalDensity.current
@@ -275,54 +304,38 @@ fun GpuLevelList(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Surface(
-            tonalElevation = 3.dp,
-            shadowElevation = 3.dp,
-            modifier = Modifier.zIndex(1f)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f),
-                    shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                ) {
-                    Icon(iconBack, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(androidx.compose.ui.res.stringResource(R.string.btn_back))
-                }
-
-                Button(
+        SubScreenTopBar(
+            title = androidx.compose.ui.res.stringResource(R.string.frequency_table),
+            subtitle = androidx.compose.ui.res.stringResource(R.string.levels_count_format, uiModels.size.toString()),
+            onBack = onBack,
+            actions = {
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(
                     onClick = onOpenCurveEditor,
-                    modifier = Modifier.weight(1f),
-                    shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
+                    modifier = Modifier.height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(19.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                     )
                 ) {
-                    Icon(iconEdit, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(androidx.compose.ui.res.stringResource(R.string.btn_curve_editor))
+                    Icon(Icons.AutoMirrored.Rounded.ShowChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = androidx.compose.ui.res.stringResource(R.string.btn_curve_editor),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
                 }
             }
-        }
+        )
 
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp)
         ) {
             item(key = "hdr_add", contentType = "action") {
                 OutlinedButton(
@@ -331,8 +344,11 @@ fun GpuLevelList(
                         pendingInsertAction = PendingInsertAction.AddTop
                         onAddLevelTop()
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Icon(iconAdd, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -369,7 +385,7 @@ fun GpuLevelList(
                     modifier = itemAnimationModifier,
                     item = item,
                     isDragging = isDragging,
-                    draggingOffset = if (isDragging) draggingItemOffset else 0f,
+                    draggingOffsetProvider = { if (isDragging) draggingItemOffset else 0f },
                     onRemovalAnimationFinished = { stableId ->
                         val removedDraggingItem = draggingItemId == stableId
                         displayItems.removeAll { it.stableId == stableId }
@@ -396,16 +412,7 @@ fun GpuLevelList(
                     onDrag = onDrag,
                     onDragEnd = onDragEnd,
                     onDragCancel = onDragCancel,
-                    res = LevelCardResources(
-                        iconCopy = iconCopy,
-                        iconBusFreq = iconBusFreq,
-                        iconMin = iconMin,
-                        iconMax = iconMax,
-                        iconLevel = iconLevel,
-                        iconVolt = iconVolt,
-                        iconMenu = iconMenu,
-                        iconDelete = iconDelete
-                    )
+                    res = cardResources
                 )
             }
 
@@ -416,8 +423,11 @@ fun GpuLevelList(
                         pendingInsertAction = PendingInsertAction.AddBottom
                         onAddLevelBottom()
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Icon(iconAdd, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -433,7 +443,7 @@ private fun AnimatedLevelRow(
     modifier: Modifier,
     item: AnimatedLevelItem,
     isDragging: Boolean,
-    draggingOffset: Float,
+    draggingOffsetProvider: () -> Float,
     onRemovalAnimationFinished: (Long) -> Unit,
     onLevelClick: () -> Unit,
     onDelete: () -> Unit,
@@ -456,17 +466,17 @@ private fun AnimatedLevelRow(
         }
     }
 
-    val dragScale by animateFloatAsState(
+    val dragScale: State<Float> = animateFloatAsState(
         targetValue = if (isDragging) 1.05f else 1f,
         animationSpec = tween(durationMillis = 120),
         label = "dragScale"
     )
-    val dragAlpha by animateFloatAsState(
+    val dragAlpha: State<Float> = animateFloatAsState(
         targetValue = if (isDragging) 0.96f else 1f,
         animationSpec = tween(durationMillis = 120),
         label = "dragAlpha"
     )
-    val dragShadow by animateDpAsState(
+    val dragShadow: State<Dp> = animateDpAsState(
         targetValue = if (isDragging) 12.dp else 2.dp,
         animationSpec = tween(durationMillis = 120),
         label = "dragShadow"
@@ -476,11 +486,12 @@ private fun AnimatedLevelRow(
         modifier = modifier
             .zIndex(if (isDragging) 1f else 0f)
             .graphicsLayer {
-                translationY = if (isDragging) draggingOffset else 0f
-                scaleX = dragScale
-                scaleY = dragScale
-                alpha = dragAlpha
-                shadowElevation = dragShadow.toPx()
+                translationY = draggingOffsetProvider()
+                val s = dragScale.value
+                scaleX = s
+                scaleY = s
+                alpha = dragAlpha.value
+                shadowElevation = dragShadow.value.toPx()
             }
     ) {
         AnimatedVisibility(
@@ -589,6 +600,7 @@ private fun HapticFeedback.performActionHaptic() {
 }
 
 // Resource holder struct
+@Immutable
 data class LevelCardResources(
     val iconCopy: Painter,
     val iconBusFreq: Painter,
@@ -599,6 +611,11 @@ data class LevelCardResources(
     val iconMenu: Painter,
     val iconDelete: Painter
 )
+
+private val ColorBusMin = Color(0xFF009688)
+private val ColorBusMax = Color(0xFF9C27B0)
+private val ColorBusFreq = Color(0xFF2196F3)
+private val ColorVolt = Color(0xFFE91E63)
 
 @Composable
 fun LevelCard(
@@ -631,14 +648,8 @@ fun LevelCard(
         }
     }
 
-    // Colors
-    val colorMin = Color(0xFF009688)
-    val colorMax = Color(0xFF9C27B0)
-    val colorFreq = Color(0xFF2196F3)
-    val colorVolt = Color(0xFFE91E63)
-
     val containerColor = lerp(
-        start = MaterialTheme.colorScheme.surface,
+        start = MaterialTheme.colorScheme.surfaceContainer,
         stop = MaterialTheme.colorScheme.tertiaryContainer,
         fraction = pulseAmount.value
     )
@@ -646,21 +657,23 @@ fun LevelCard(
     Card(
         onClick = onLevelClick,
         modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
             containerColor = containerColor,
             contentColor = MaterialTheme.colorScheme.onSurface
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
             modifier = Modifier
-                .padding(16.dp)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
                 .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .width(32.dp)
+                    .width(28.dp)
                     .fillMaxHeight()
                     .pointerInput(onDragStart, onDrag, onDragEnd, onDragCancel) {
                         detectVerticalDragGestures(
@@ -675,11 +688,12 @@ fun LevelCard(
                 Icon(
                     painter = res.iconMenu,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                 )
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -690,34 +704,34 @@ fun LevelCard(
                 )
 
                 if (uiModel.busMin.isNotEmpty() || uiModel.busMax.isNotEmpty() || uiModel.busFreq.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (uiModel.busMin.isNotEmpty()) ColorIconText(res.iconMin, uiModel.busMin, colorMin)
-                        if (uiModel.busMax.isNotEmpty()) ColorIconText(res.iconMax, uiModel.busMax, colorMax)
-                        if (uiModel.busFreq.isNotEmpty()) ColorIconText(res.iconBusFreq, uiModel.busFreq, colorFreq)
+                        if (uiModel.busMin.isNotEmpty()) ColorIconText(res.iconMin, uiModel.busMin, ColorBusMin)
+                        if (uiModel.busMax.isNotEmpty()) ColorIconText(res.iconMax, uiModel.busMax, ColorBusMax)
+                        if (uiModel.busFreq.isNotEmpty()) ColorIconText(res.iconBusFreq, uiModel.busFreq, ColorBusFreq)
                     }
                 }
 
                 if (uiModel.voltageVal.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(5.dp))
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ColorIconText(res.iconVolt, uiModel.voltageVal, colorVolt)
+                        ColorIconText(res.iconVolt, uiModel.voltageVal, ColorVolt)
                     }
                 }
             }
 
-            Row {
-                IconButton(onClick = onCopy) {
-                    Icon(res.iconCopy, null, tint = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+                    Icon(res.iconCopy, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(res.iconDelete, null, tint = MaterialTheme.colorScheme.error)
+                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                    Icon(res.iconDelete, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -726,14 +740,22 @@ fun LevelCard(
 
 @Composable
 fun ColorIconText(icon: Painter, text: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, modifier = Modifier.size(16.dp), tint = color)
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = color.copy(alpha = 0.13f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, modifier = Modifier.size(13.dp), tint = color)
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
     }
 }

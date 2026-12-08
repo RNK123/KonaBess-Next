@@ -1,6 +1,9 @@
 package com.ireddragonicy.konabessnext.ui.compose.gpu
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,26 +17,48 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,20 +70,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Checkbox
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,146 +90,116 @@ import com.ireddragonicy.konabessnext.R
 import com.ireddragonicy.konabessnext.model.gpu.FailureReason
 import com.ireddragonicy.konabessnext.model.gpu.FreqPointResult
 import com.ireddragonicy.konabessnext.model.gpu.GpuStabilityUiState
+import com.ireddragonicy.konabessnext.model.gpu.GpuTestMode
 import com.ireddragonicy.konabessnext.model.gpu.StabilityStatus
 import com.ireddragonicy.konabessnext.viewmodel.gpu.GpuStabilityViewModel
+import java.util.Locale
+
+private val DURATION_PRESETS = listOf(10, 20, 30, 60, 120)
 
 /**
- * Top-level screen for the GPU stability test. Hosts the per-point GLSurfaceView,
- * live chart, configuration card and pass/fail summary list.
+ * Top-level screen for the GPU stability test. Hosts the compact hero header,
+ * live OpenGL stress renderer (mounted only while running), live telemetry strip,
+ * interactive configuration card, MPAndroidChart live graph, and pass/fail results.
  */
 @Composable
 fun GpuStabilityScreen(
+    onRunningChanged: (Boolean) -> Unit = {},
     viewModel: GpuStabilityViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     var showFreqPicker by remember { mutableStateOf(false) }
-    val surfaceView = remember {
-        GpuStressSurfaceView(context).apply {
-            bindErrorCallback { code -> viewModel.onRenderError(code) }
-        }
-    }
 
-    DisposableEffect(lifecycleOwner, surfaceView) {
-        if (surfaceView == null) {
-            return@DisposableEffect onDispose { }
-        }
-        surfaceView.onResume()
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> surfaceView.onResume()
-                Lifecycle.Event.ON_PAUSE -> surfaceView.onPause()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(state.status, surfaceView) {
-        surfaceView?.setStressActive(state.status == StabilityStatus.Running)
-        surfaceView?.keepScreenOn = state.status == StabilityStatus.Running
+    LaunchedEffect(state.status) {
+        onRunningChanged(state.status == StabilityStatus.Running)
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding(),
     ) {
-        // 1. Header — pinned at the top.
+        // 1. Compact Hero Header — pinned at the top.
         HeaderCard(
             state = state,
             onRefresh = viewModel::refreshFrequencies,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
         )
 
-        // 2. Renderer (AndroidView). Lives outside the LazyColumn so that
-        // changes in the LazyColumn's items (e.g. toggling between Pinning
-        // and Freerun modes swaps in/out ConfigCard, FreerunNotice, etc.)
-        // don't force the GpuStressSurfaceView to be detached and re-attached
-        // to a different ViewGroup. Re-attaching a View that's already
-        // attached throws IllegalStateException at the Android framework
-        // level ("The specified child already has a parent"), which crashed
-        // the app the moment the user toggled Root Mode in Settings after
-        // a run finished.
-        SurfaceViewCard(
-            surfaceView = surfaceView,
-            state = state,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        // 2. Live Renderer (AndroidView). Mounted ONLY while Running and kept
+        // outside LazyColumn so it is never detached/reparented during a run,
+        // and costs zero SurfaceFlinger/EGL overhead while idle.
+        if (state.status == StabilityStatus.Running) {
+            LiveRendererCard(
+                state = state,
+                onRenderError = viewModel::onRenderError,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            )
+        }
 
-        // 3. Scrollable middle: notice / config / chart / results.
+        // 3. Scrollable body: telemetry / notice / config / chart / results.
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Freerun mode has no candidate frequency list, so the regular
-            // pinning "no frequencies detected" empty state doesn't apply.
-            // Show a dedicated notice explaining what freerun does instead.
-            if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Freerun) {
-                if (state.status == StabilityStatus.Idle) {
-                    item { FreerunNotice() }
+            if (state.status == StabilityStatus.Running || state.currentSamples.isNotEmpty()) {
+                item(key = "telemetry") {
+                    TelemetryStrip(state = state)
                 }
-            } else if (state.activeFrequenciesHz.isEmpty() && state.status == StabilityStatus.Idle) {
-                item { EmptyState(state = state) }
             }
-            // Pinning-only config card (duration per point). Hidden in freerun
-            // because there's no per-point cadence to configure.
-            if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Pinning &&
-                state.status != StabilityStatus.Running
+
+            if (state.mode == GpuTestMode.Freerun && state.status == StabilityStatus.Idle) {
+                item(key = "freerun_notice") { FreerunNotice() }
+            } else if (state.mode == GpuTestMode.Pinning &&
+                state.activeFrequenciesHz.isEmpty() &&
+                state.status == StabilityStatus.Idle
             ) {
-                item {
+                item(key = "empty_state") { EmptyState(state = state) }
+            }
+
+            if (state.mode == GpuTestMode.Pinning && state.status != StabilityStatus.Running) {
+                item(key = "config") {
                     ConfigCard(
                         state = state,
                         onDurationChanged = viewModel::setDurationPerPoint,
+                        onToggleFrequency = { freq ->
+                            val base = if (state.selectedFrequenciesHz.isNotEmpty()) {
+                                state.selectedFrequenciesHz.toMutableSet()
+                            } else {
+                                state.activeFrequenciesHz.toMutableSet()
+                            }
+                            if (!base.add(freq)) base.remove(freq)
+                            viewModel.setSelectedFrequencies(base)
+                        },
                         onSelectFrequenciesClick = { showFreqPicker = true },
                     )
                 }
             }
-            // The chart reads cur_freq and GPU temperature from sysfs, which
-            // requires a working root shell. Hide the chart when no root is
-            // available — the UI state flags both "root toggle off" and "app
-            // has no root" as !isRootPinningCapable (see
-            // GpuStabilityViewModel.refreshPinningCapabilityInternal).
-            if (state.isRootPinningCapable) {
-                item { ChartCard(state = state) }
-            }
-            // Results list only makes sense in pinning mode.
-            if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Pinning &&
-                state.results.isNotEmpty()
+
+            if (state.isRootPinningCapable &&
+                (state.status == StabilityStatus.Running || state.currentSamples.isNotEmpty())
             ) {
-                item { ResultsList(state = state) }
+                item(key = "chart") { ChartCard(state = state) }
+            }
+
+            if (state.mode == GpuTestMode.Pinning && state.results.isNotEmpty()) {
+                item(key = "results") { ResultsList(state = state) }
             }
         }
 
-        // 3. Action row — always visible below the renderer card.
+        // 4. Bottom Action Bar.
         ActionRow(
             state = state,
             onStart = viewModel::startTest,
             onStop = viewModel::stopTest,
             onClear = viewModel::clearResults,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
         )
     }
 
-    // Show the results dialog only the *first time* a terminal status arrives
-    // with non-empty results. After the user dismisses it (OK / outside tap),
-    // the dialog stays hidden until the next test finishes — we don't clear
-    // results, since "Clear Results" is the explicit affordance for that.
-    //
-    // Both the "should it show" and "has the user dismissed it" pieces of
-    // state live in the ViewModel ([GpuStabilityUiState.showResultsDialog]),
-    // NOT in `remember { ... }` slots. Composable-level state would be
-    // silently reset whenever HorizontalPager recycles the GPU page out of
-    // the composition (e.g. when the user opens the Settings tab), which
-    // caused the dialog to re-pop after the page was scrolled back into
-    // view — even though the user had already dismissed it.
     if (state.showResultsDialog) {
         ResultsDialog(
             state = state,
@@ -213,12 +207,6 @@ fun GpuStabilityScreen(
         )
     }
 
-    // Frequency-selection dialog. Only available in pinning mode and only
-    // when there is at least one discovered frequency to choose from; the
-    // button that opens it is hidden under the same conditions, so the
-    // dialog itself can't be opened in an unsupported state. We render it
-    // unconditionally here so the click handler can set showFreqPicker=true
-    // without first having to re-check the gating conditions.
     if (showFreqPicker) {
         SelectFrequenciesDialog(
             state = state,
@@ -229,6 +217,10 @@ fun GpuStabilityScreen(
                 viewModel.setSelectedFrequencies(newSet)
             },
             onSelectAll = viewModel::selectAllFrequencies,
+            onSelectTop5 = {
+                val top5 = state.activeFrequenciesHz.sortedDescending().take(5).toSet()
+                viewModel.setSelectedFrequencies(top5)
+            },
             onDeselectAll = viewModel::deselectAllFrequencies,
             onConfirm = { showFreqPicker = false },
             onDismiss = { showFreqPicker = false },
@@ -237,71 +229,126 @@ fun GpuStabilityScreen(
 }
 
 @Composable
-private fun HeaderCard(state: GpuStabilityUiState, onRefresh: () -> Unit, modifier: Modifier = Modifier) {
+private fun HeaderCard(
+    state: GpuStabilityUiState,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = when (state.status) {
+        StabilityStatus.Failed -> MaterialTheme.colorScheme.errorContainer
+        StabilityStatus.Aborted -> MaterialTheme.colorScheme.surfaceContainerHigh
+        StabilityStatus.Completed -> MaterialTheme.colorScheme.secondaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val contentColor = when (state.status) {
+        StabilityStatus.Failed -> MaterialTheme.colorScheme.onErrorContainer
+        StabilityStatus.Aborted -> MaterialTheme.colorScheme.onSurface
+        StabilityStatus.Completed -> MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            containerColor = containerColor,
+            contentColor = contentColor,
         ),
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(R.string.stability_title),
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onRefresh) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text(stringResource(R.string.stability_refresh))
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.stability_title),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    ModeBadge(
+                        isPinning = state.mode == GpuTestMode.Pinning,
+                        contentColor = contentColor,
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = onRefresh,
+                    enabled = state.status != StabilityStatus.Running,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = contentColor.copy(alpha = 0.12f),
+                        contentColor = contentColor,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.stability_refresh),
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
-            Spacer(Modifier.size(4.dp))
+
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = headerStatusLine(state),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                color = contentColor.copy(alpha = 0.85f),
             )
-            if (state.status == StabilityStatus.Running && state.currentTargetHz != null) {
-                Spacer(Modifier.size(8.dp))
-                LinearProgressIndicator(
-                    progress = {
-                        val ratio = state.elapsedSec.toFloat() /
-                            state.durationPerPointSec.toFloat().coerceAtLeast(1f)
-                        ratio.coerceIn(0f, 1f)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.size(4.dp))
-                Text(
-                    text = stringResource(
-                        R.string.stability_running_fmt,
-                        state.currentTargetHz / 1_000_000,
-                        state.elapsedSec,
-                        state.durationPerPointSec,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                val latestBusy = state.currentSamples.lastOrNull()?.gpuBusyPct
-                val peakTemp = state.maxGpuTempC
-                if (latestBusy != null || peakTemp != null) {
-                    Spacer(Modifier.size(2.dp))
-                    Text(
-                        text = buildString {
-                            if (latestBusy != null) {
-                                append(stringResource(R.string.stability_running_busy_fmt, latestBusy))
-                            }
-                            if (latestBusy != null && peakTemp != null) {
-                                append("  •  ")
-                            }
-                            if (peakTemp != null) {
-                                append(stringResource(R.string.stability_running_temp_fmt, peakTemp))
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
+
+            if (state.status == StabilityStatus.Running) {
+                Spacer(Modifier.height(10.dp))
+                if (state.mode == GpuTestMode.Pinning && state.currentTargetHz != null) {
+                    val pointFraction = state.elapsedSec.toFloat() /
+                        state.durationPerPointSec.toFloat().coerceAtLeast(1f)
+                    val overallProgress = if (state.totalPoints > 0) {
+                        ((state.completedPoints + pointFraction.coerceIn(0f, 1f)) / state.totalPoints.toFloat())
+                            .coerceIn(0f, 1f)
+                    } else {
+                        pointFraction.coerceIn(0f, 1f)
+                    }
+                    LinearProgressIndicator(
+                        progress = { overallProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        strokeCap = StrokeCap.Round,
+                        color = contentColor,
+                        trackColor = contentColor.copy(alpha = 0.2f),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.stability_running_fmt,
+                                state.currentTargetHz / 1_000_000,
+                                state.elapsedSec,
+                                state.durationPerPointSec,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.stability_overall_progress_fmt,
+                                (state.completedPoints + 1).coerceAtMost(state.totalPoints.coerceAtLeast(1)),
+                                state.totalPoints.coerceAtLeast(1),
+                            ),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        strokeCap = StrokeCap.Round,
+                        color = contentColor,
+                        trackColor = contentColor.copy(alpha = 0.2f),
                     )
                 }
             }
@@ -310,19 +357,45 @@ private fun HeaderCard(state: GpuStabilityUiState, onRefresh: () -> Unit, modifi
 }
 
 @Composable
+private fun ModeBadge(isPinning: Boolean, contentColor: Color) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = contentColor.copy(alpha = 0.12f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = if (isPinning) Icons.Rounded.VerifiedUser else Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = contentColor,
+            )
+            Text(
+                text = stringResource(
+                    if (isPinning) R.string.stability_mode_pinning else R.string.stability_mode_freerun,
+                ),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = contentColor,
+            )
+        }
+    }
+}
+
+@Composable
 private fun headerStatusLine(state: GpuStabilityUiState): String {
     return when (state.status) {
         StabilityStatus.Idle -> {
-            if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Freerun) {
+            if (state.mode == GpuTestMode.Freerun) {
                 stringResource(R.string.stability_status_freerun_idle)
             } else {
                 stringResource(R.string.stability_status_idle)
             }
         }
         StabilityStatus.Running -> {
-            if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Freerun) {
-                // In freerun mode we don't lock to a specific MHz, just count
-                // the samples we've collected.
+            if (state.mode == GpuTestMode.Freerun) {
                 stringResource(R.string.stability_freerun_running_fmt, state.elapsedSec)
             } else {
                 val cur = state.currentTargetHz?.let { "${it / 1_000_000} MHz" } ?: ""
@@ -331,9 +404,204 @@ private fun headerStatusLine(state: GpuStabilityUiState): String {
         }
         StabilityStatus.Completed -> stringResource(R.string.stability_status_completed)
         StabilityStatus.Failed -> state.failureReason?.localized()
-            ?: state.failureMessage
+            ?: @Suppress("DEPRECATION") state.failureMessage
             ?: stringResource(R.string.stability_status_failed)
         StabilityStatus.Aborted -> stringResource(R.string.stability_status_aborted)
+    }
+}
+
+@Composable
+private fun LiveRendererCard(
+    state: GpuStabilityUiState,
+    onRenderError: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val surfaceView = remember(context) {
+        GpuStressSurfaceView(context).apply {
+            bindErrorCallback(onRenderError)
+            setStressActive(true)
+            keepScreenOn = true
+        }
+    }
+    DisposableEffect(lifecycleOwner, surfaceView) {
+        surfaceView.onResume()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> surfaceView.onResume()
+                Lifecycle.Event.ON_PAUSE -> surfaceView.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            surfaceView.setStressActive(false)
+            surfaceView.keepScreenOn = false
+            surfaceView.onPause()
+        }
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Black),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AndroidView(
+                modifier = Modifier
+                    .height(200.dp)
+                    .aspectRatio(1f),
+                factory = { surfaceView },
+            )
+            // Top-left LIVE pill + target MHz
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+                color = Color.Black.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF5350)),
+                    )
+                    Text(
+                        text = buildString {
+                            append(stringResource(R.string.stability_live_badge))
+                            state.currentTargetHz?.let { append(" • ${it / 1_000_000} MHz") }
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+            }
+            // Top-right elapsed pill
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                color = Color.Black.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(
+                    text = if (state.mode == GpuTestMode.Pinning) {
+                        "${state.elapsedSec}/${state.durationPerPointSec}s"
+                    } else {
+                        "${state.elapsedSec}s"
+                    },
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryStrip(state: GpuStabilityUiState) {
+    val latest = state.currentSamples.lastOrNull()
+    val clockText = latest?.curFreqHz?.takeIf { it > 0L }?.let { "${it / 1_000_000} MHz" } ?: "--"
+    val loadText = latest?.gpuBusyPct?.let { "$it%" } ?: "--"
+    val tempText = latest?.temperatureC?.let { String.format(Locale.US, "%.1f°C", it) } ?: "--"
+    val peakSub = state.maxGpuTempC?.let { stringResource(R.string.stability_metric_peak_fmt, it) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TelemetryTile(
+            icon = Icons.Rounded.Speed,
+            tint = Color(0xFF2196F3),
+            label = stringResource(R.string.stability_metric_clock),
+            value = clockText,
+            subtitle = state.currentTargetHz?.let { "Target ${it / 1_000_000}" },
+            modifier = Modifier.weight(1f),
+        )
+        TelemetryTile(
+            icon = Icons.Rounded.Memory,
+            tint = Color(0xFF4CAF50),
+            label = stringResource(R.string.stability_metric_load),
+            value = loadText,
+            subtitle = null,
+            modifier = Modifier.weight(1f),
+        )
+        TelemetryTile(
+            icon = Icons.Rounded.Thermostat,
+            tint = Color(0xFFE53935),
+            label = stringResource(R.string.stability_metric_temp),
+            value = tempText,
+            subtitle = peakSub,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun TelemetryTile(
+    icon: ImageVector,
+    tint: Color,
+    label: String,
+    value: String,
+    subtitle: String?,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -341,25 +609,58 @@ private fun headerStatusLine(state: GpuStabilityUiState): String {
 private fun ConfigCard(
     state: GpuStabilityUiState,
     onDurationChanged: (Int) -> Unit,
+    onToggleFrequency: (Long) -> Unit,
     onSelectFrequenciesClick: () -> Unit,
 ) {
+    val activeCount = state.activeFrequenciesHz.size
+    val selectedSet = if (state.selectedFrequenciesHz.isNotEmpty()) {
+        state.selectedFrequenciesHz
+    } else {
+        state.activeFrequenciesHz.toSet()
+    }
+    val pendingCount = if (state.selectedFrequenciesHz.isNotEmpty()) {
+        state.selectedFrequenciesHz.size
+    } else {
+        activeCount
+    }
+    val estTotalSec = pendingCount * state.durationPerPointSec
+
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
     ) {
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                stringResource(R.string.stability_config),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
                 Text(
-                    stringResource(R.string.stability_duration_label),
-                    modifier = Modifier.weight(1f),
+                    text = stringResource(R.string.stability_config),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+            }
+
+            // Duration per point + quick presets
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.stability_duration_label),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Stepper(
@@ -371,134 +672,172 @@ private fun ConfigCard(
                     suffix = "s",
                 )
             }
-            // Frequency picker. Only meaningful when at least one frequency
-            // has been discovered; otherwise the button would just open a
-            // empty dialog.
-            if (state.activeFrequenciesHz.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.stability_select_freq_title),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DURATION_PRESETS.forEach { preset ->
+                    FilterChip(
+                        selected = state.durationPerPointSec == preset,
+                        onClick = { onDurationChanged(preset) },
+                        label = { Text("${preset}s") },
                     )
-                    OutlinedButton(
+                }
+            }
+
+            if (state.activeFrequenciesHz.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                val minMhz = state.activeFrequenciesHz.minOrNull()?.div(1_000_000) ?: 0L
+                val maxMhz = state.activeFrequenciesHz.maxOrNull()?.div(1_000_000) ?: 0L
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onSelectFrequenciesClick)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.stability_select_freq_title),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.stability_selected_count_fmt,
+                                selectedSet.size,
+                                activeCount,
+                            ) + " • $minMhz–$maxMhz MHz",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    FilledTonalButton(
                         onClick = onSelectFrequenciesClick,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(stringResource(R.string.stability_select_freq_action))
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                // Inline quick-toggle frequency chips
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(items = state.activeFrequenciesHz, key = { it }) { freq ->
+                        val isSelected = freq in selectedSet
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onToggleFrequency(freq) },
+                            label = { Text("${freq / 1_000_000}") },
+                        )
                     }
                 }
             }
-            // Bottom-line copy mirrors the existing affordance ("XX frequency
-            // points will be tested") but is now driven by the user's picker
-            // selection instead of the raw active count. While the user has
-            // never touched the picker (selectedFrequenciesHz empty), we
-            // fall back to the full active count so the first-launch UX is
-            // unchanged from the pre-feature behaviour.
-            val pendingCount = if (state.selectedFrequenciesHz.isNotEmpty())
-                state.selectedFrequenciesHz.size
-            else
-                state.activeFrequenciesHz.size
-            Text(
-                text = stringResource(R.string.stability_total_points_fmt, pendingCount),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(R.string.stability_total_points_fmt, pendingCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        text = "~${formatDuration(estTotalSec)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
     }
 }
 
-@Composable
-private fun SurfaceViewCard(
-    surfaceView: GpuStressSurfaceView?,
-    state: GpuStabilityUiState,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Black),
-    ) {
-        // The vsbm shader renders a square fractal scene. Force the surface
-        // to a 1:1 aspect ratio (letterboxed horizontally if the card is
-        // wider than tall) so the image is never stretched.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .heightIn(min = 180.dp, max = 360.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (surfaceView != null) {
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .aspectRatio(1f),
-                    factory = { surfaceView },
-                )
-            }
-            if (surfaceView == null || state.status != StabilityStatus.Running) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Text(
-                        text = when (state.status) {
-                            StabilityStatus.Idle -> stringResource(R.string.stability_idle_hint)
-                            StabilityStatus.Completed -> stringResource(R.string.stability_summary_pass)
-                            StabilityStatus.Failed -> state.failureReason?.localized()
-                                ?: state.failureMessage
-                                ?: stringResource(R.string.stability_failure_generic)
-                            StabilityStatus.Aborted -> stringResource(R.string.stability_aborted)
-                            else -> ""
-                        },
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-        }
-    }
+private fun formatDuration(totalSec: Int): String {
+    if (totalSec < 60) return "${totalSec}s"
+    val mins = totalSec / 60
+    val secs = totalSec % 60
+    return if (secs == 0) "${mins}m" else String.format(Locale.US, "%dm %02ds", mins, secs)
 }
 
 @Composable
 private fun ChartCard(state: GpuStabilityUiState) {
+    val freqColor = Color(0xFF2196F3)
+    val tempColor = Color(0xFFE53935)
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                stringResource(R.string.stability_chart_title),
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(start = 8.dp, bottom = 4.dp),
-            )
-            // Pre-resolve format strings inside the Composable scope so the formatters
-            // passed down to the chart can be plain (Int) -> String lambdas.
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.stability_chart_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LegendDot(color = freqColor, label = stringResource(R.string.stability_chart_legend_freq))
+                    LegendDot(color = tempColor, label = stringResource(R.string.stability_chart_legend_temp))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             val freqAxisFmtTemplate = stringResource(R.string.stability_chart_axis_freq_fmt)
             val secondsAxisFmtTemplate = stringResource(R.string.stability_chart_axis_seconds_fmt)
             GpuStabilityChart(
                 samples = state.currentSamples,
-                // Frequency is drawn in blue, temperature in red — these are
-                // deliberately fixed (not theme-derived) so the two series stay
-                // high-contrast and visually distinct in light/dark themes.
-                primaryColor = Color(0xFF2196F3), // blue — frequency
+                primaryColor = freqColor,
                 secondaryColor = MaterialTheme.colorScheme.tertiary,
-                accentColor = Color(0xFFE53935), // red — temperature
-                surfaceColor = MaterialTheme.colorScheme.surface,
+                accentColor = tempColor,
+                surfaceColor = MaterialTheme.colorScheme.surfaceContainer,
                 onSurfaceColor = MaterialTheme.colorScheme.onSurface,
                 gridColor = MaterialTheme.colorScheme.outline,
-                // Pinning mode: lock axis to the candidate freq range.
-                // Freerun mode: pass nulls so the chart auto-scales from
-                // whatever samples actually arrive.
-                minFreqHz = if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Pinning)
+                minFreqHz = if (state.mode == GpuTestMode.Pinning)
                     state.activeFrequenciesHz.minOrNull() ?: 0L else null,
-                maxFreqHz = if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Pinning)
+                maxFreqHz = if (state.mode == GpuTestMode.Pinning)
                     state.activeFrequenciesHz.maxOrNull() ?: 1500_000_000L else null,
                 freqLegend = stringResource(R.string.stability_chart_legend_freq),
                 tempLegend = stringResource(R.string.stability_chart_legend_temp),
@@ -510,48 +849,90 @@ private fun ChartCard(state: GpuStabilityUiState) {
 }
 
 @Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun ActionRow(
     state: GpuStabilityUiState,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onClear: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val isRunning = state.status == StabilityStatus.Running
+    val canStart = state.mode == GpuTestMode.Freerun ||
+        state.selectedFrequenciesHz.isNotEmpty() ||
+        state.activeFrequenciesHz.isNotEmpty()
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp,
     ) {
-        val isRunning = state.status == StabilityStatus.Running
-        Button(
-            onClick = { if (isRunning) onStop() else onStart() },
-            modifier = Modifier.weight(1f),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (isRunning)
-                    MaterialTheme.colorScheme.errorContainer
-                else MaterialTheme.colorScheme.primary,
-                contentColor = if (isRunning)
-                    MaterialTheme.colorScheme.onErrorContainer
-                else MaterialTheme.colorScheme.onPrimary,
-            ),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Icon(
-                if (isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                contentDescription = null,
-            )
-            Spacer(Modifier.size(8.dp))
-            Text(stringResource(if (isRunning) R.string.stability_stop else R.string.stability_start))
-        }
-        // "Clear Results" only makes sense in pinning mode (freerun has no
-        // per-point results). Hide it to keep the action row uncluttered.
-        if (state.mode == com.ireddragonicy.konabessnext.model.gpu.GpuTestMode.Pinning) {
-            OutlinedButton(
-                onClick = onClear,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(16.dp),
-                enabled = state.status != StabilityStatus.Running,
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(stringResource(R.string.stability_clear))
+                Button(
+                    onClick = { if (isRunning) onStop() else onStart() },
+                    enabled = isRunning || canStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isRunning)
+                            MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.primary,
+                        contentColor = if (isRunning)
+                            MaterialTheme.colorScheme.onErrorContainer
+                        else MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Icon(
+                        if (isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(if (isRunning) R.string.stability_stop else R.string.stability_start),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+                if (!isRunning && state.mode == GpuTestMode.Pinning && state.results.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = onClear,
+                        modifier = Modifier.height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.stability_clear))
+                    }
+                }
             }
         }
     }
@@ -560,25 +941,47 @@ private fun ActionRow(
 @Composable
 private fun ResultsList(state: GpuStabilityUiState) {
     if (state.results.isEmpty()) return
+    val passedCount = state.results.count { it.passed }
+    val allPassed = passedCount == state.results.size
+
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                stringResource(R.string.stability_results_title),
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Spacer(Modifier.size(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.stability_results_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (allPassed) {
+                        Color(0xFF4CAF50).copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.stability_passed_badge_fmt, passedCount, state.results.size),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (allPassed) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 200.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 state.results.forEach { result ->
                     ResultRow(result)
@@ -590,32 +993,66 @@ private fun ResultsList(state: GpuStabilityUiState) {
 
 @Composable
 private fun ResultRow(result: FreqPointResult) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+    val mhz = result.targetFreqHz / 1_000_000
+    val peakTemp = result.samples.mapNotNull { it.temperatureC }.maxOrNull()
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Icon(
-            imageVector = if (result.passed) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel,
-            contentDescription = null,
-            tint = if (result.passed) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.size(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            val mhz = result.targetFreqHz / 1_000_000
-            Text(
-                text = if (result.passed) {
-                    stringResource(R.string.stability_pass_fmt, mhz, result.durationSec)
-                } else {
-                    // Translate the reason to a localized string, then build the
-                    // per-point failure row. Falls back to the legacy
-                    // "FAIL — X MHz (Y s): <reason>" format if no specific reason
-                    // was attached (e.g. tests that don't set failureReason).
-                    val reasonText = result.failureReason?.localized() ?: ""
-                    stringResource(R.string.stability_fail_reason_fmt, mhz, reasonText)
-                },
-                style = MaterialTheme.typography.bodyMedium,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (result.passed) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel,
+                contentDescription = null,
+                tint = if (result.passed) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
             )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$mhz MHz",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+                val subtitle = if (result.passed) {
+                    buildString {
+                        append("${result.durationSec}s")
+                        if (peakTemp != null) {
+                            append(" • ")
+                            append(stringResource(R.string.stability_metric_peak_fmt, peakTemp))
+                        }
+                    }
+                } else {
+                    result.failureReason?.localized() ?: stringResource(R.string.stability_failure_generic)
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (result.passed) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (result.passed) {
+                    Color(0xFF4CAF50).copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.errorContainer
+                },
+            ) {
+                Text(
+                    text = if (result.passed) "PASS" else "FAIL",
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (result.passed) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
         }
     }
 }
@@ -624,11 +1061,30 @@ private fun ResultRow(result: FreqPointResult) {
 private fun ResultsDialog(state: GpuStabilityUiState, onDismiss: () -> Unit) {
     val passedCount = state.results.count { it.passed }
     val totalCount = state.results.size
+    val icon = when (state.status) {
+        StabilityStatus.Completed -> Icons.Rounded.CheckCircle
+        StabilityStatus.Failed -> Icons.Rounded.Warning
+        else -> Icons.Rounded.Stop
+    }
+    val iconTint = when (state.status) {
+        StabilityStatus.Completed -> Color(0xFF4CAF50)
+        StabilityStatus.Failed -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.secondary
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(32.dp),
+            )
+        },
         title = { Text(stringResource(R.string.stability_summary_title)) },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (state.status == StabilityStatus.Completed) {
                     Text(stringResource(R.string.stability_summary_pass))
                 } else {
@@ -639,8 +1095,17 @@ private fun ResultsDialog(state: GpuStabilityUiState, onDismiss: () -> Unit) {
                             ?: stringResource(R.string.stability_summary_fail_fmt, totalCount - passedCount, totalCount),
                     )
                 }
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.stability_summary_passes_fmt, passedCount, totalCount))
+                Text(
+                    text = stringResource(R.string.stability_summary_passes_fmt, passedCount, totalCount),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+                state.maxGpuTempC?.let { peak ->
+                    Text(
+                        text = stringResource(R.string.stability_metric_peak_fmt, peak),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         confirmButton = {
@@ -651,77 +1116,111 @@ private fun ResultsDialog(state: GpuStabilityUiState, onDismiss: () -> Unit) {
     )
 }
 
-/**
- * Multi-select dialog for choosing the subset of GPU frequency points to
- * sweep. Driven entirely by [state.activeFrequenciesHz]; the user's tick
- * state lives in [state.selectedFrequenciesHz].
- *
- * The "OK" button is greyed out unless at least one frequency is selected —
- * the same shape used by Material's confirmation-alert conventions.
- */
 @Composable
 private fun SelectFrequenciesDialog(
     state: GpuStabilityUiState,
     onToggle: (Long) -> Unit,
     onSelectAll: () -> Unit,
+    onSelectTop5: () -> Unit,
     onDeselectAll: () -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val canConfirm = state.selectedFrequenciesHz.isNotEmpty()
+    val estSec = state.selectedFrequenciesHz.size * state.durationPerPointSec
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.stability_select_freq_title)) },
+        title = {
+            Column {
+                Text(stringResource(R.string.stability_select_freq_title))
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(
+                        R.string.stability_selected_count_fmt,
+                        state.selectedFrequenciesHz.size,
+                        state.activeFrequenciesHz.size,
+                    ) + " • " + formatDuration(estSec),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
         text = {
-            // LazyColumn so 100+ frequency points don't trip
-            // Compose's recomposition cost on every click.
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 480.dp),
-                state = rememberLazyListState(),
-            ) {
-                items(items = state.activeFrequenciesHz, key = { it }) { freq ->
-                    val checked = state.selectedFrequenciesHz.contains(freq)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggle(freq) }
-                            .padding(vertical = 4.dp),
-                    ) {
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = { onToggle(freq) },
-                        )
-                        Text(
-                            text = "${freq / 1_000_000} MHz",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = state.selectedFrequenciesHz.size == state.activeFrequenciesHz.size &&
+                            state.activeFrequenciesHz.isNotEmpty(),
+                        onClick = onSelectAll,
+                        label = { Text(stringResource(R.string.stability_select_all)) },
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onSelectTop5,
+                        label = { Text(stringResource(R.string.stability_select_top5)) },
+                    )
+                    FilterChip(
+                        selected = state.selectedFrequenciesHz.isEmpty(),
+                        onClick = onDeselectAll,
+                        label = { Text(stringResource(R.string.stability_deselect_all)) },
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    state = rememberLazyListState(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(items = state.activeFrequenciesHz, key = { it }) { freq ->
+                        val checked = state.selectedFrequenciesHz.contains(freq)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (checked) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                Color.Transparent
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onToggle(freq) },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { onToggle(freq) },
+                                )
+                                Text(
+                                    text = "${freq / 1_000_000} MHz",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = canConfirm) {
+            Button(onClick = onConfirm, enabled = canConfirm) {
                 Text(stringResource(R.string.ok))
             }
         },
         dismissButton = {
-            // "Select all" / "Deselect all" sit in the dismiss slot so they
-            // don't crowd the confirm area; tapping outside the dialog
-            // behaves the same as Cancel.
-            Row {
-                TextButton(onClick = onSelectAll) {
-                    Text(stringResource(R.string.stability_select_all))
-                }
-                TextButton(onClick = onDeselectAll) {
-                    Text(stringResource(R.string.stability_deselect_all))
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.cancel))
-                }
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -731,27 +1230,35 @@ private fun SelectFrequenciesDialog(
 private fun FreerunNotice() {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
         ),
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .padding(20.dp)
+                .padding(18.dp)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            Text(
-                stringResource(R.string.stability_freerun_notice_title),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
             )
-            Text(
-                stringResource(R.string.stability_freerun_notice_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    stringResource(R.string.stability_freerun_notice_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                )
+                Text(
+                    stringResource(R.string.stability_freerun_notice_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
+                )
+            }
         }
     }
 }
@@ -760,7 +1267,7 @@ private fun FreerunNotice() {
 private fun EmptyState(state: GpuStabilityUiState) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -800,29 +1307,42 @@ private fun Stepper(
     max: Int,
     suffix: String = "",
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilledTonalIconButton(
             onClick = { onChange((value - step).coerceAtLeast(min)) },
-            shape = RoundedCornerShape(12.dp),
-        ) { Text("-") }
+            enabled = value > min,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Remove,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         Text(
             text = "$value$suffix",
-            modifier = Modifier
-                .padding(horizontal = 12.dp)
-                .width(72.dp),
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.primary,
         )
-        OutlinedButton(
+        FilledTonalIconButton(
             onClick = { onChange((value + step).coerceAtMost(max)) },
-            shape = RoundedCornerShape(12.dp),
-        ) { Text("+") }
+            enabled = value < max,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
 /**
  * Localize a [FailureReason] using the current resource configuration.
- * Mirrors the [FailureReason] sealed-class cases; adding a new case will make
- * the `when` exhaustive-check fire at compile time as a reminder.
  */
 @Composable
 private fun FailureReason.localized(): String = when (this) {
@@ -830,6 +1350,8 @@ private fun FailureReason.localized(): String = when (this) {
     FailureReason.WriteFreqRejected -> stringResource(R.string.stability_failure_write_freq_rejected)
     is FailureReason.RendererGlError ->
         stringResource(R.string.stability_failure_renderer_gl_fmt, glErrorHex)
+    is FailureReason.GpuHardwareFault ->
+        stringResource(R.string.stability_failure_gpu_hw_fault_fmt, faultCount)
     is FailureReason.ThrottledBelow ->
         stringResource(R.string.stability_failure_throttled_below_fmt, throttleRatioPct)
     FailureReason.NoLoad -> stringResource(R.string.stability_failure_no_load)

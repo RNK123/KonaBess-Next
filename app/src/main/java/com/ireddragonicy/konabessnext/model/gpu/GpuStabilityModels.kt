@@ -1,5 +1,7 @@
 package com.ireddragonicy.konabessnext.model.gpu
 
+import androidx.compose.runtime.Immutable
+
 /**
  * Status of the overall GPU stability test run.
  */
@@ -24,6 +26,7 @@ enum class StabilityStatus {
  * @param throttled true when curFreq dropped below the throttle threshold for the configured number of consecutive seconds.
  * @param renderErrorCode last glGetError() value, or null when no error.
  */
+@Immutable
 data class GpuSample(
     val timestampMs: Long,
     val targetFreqHz: Long,
@@ -37,6 +40,7 @@ data class GpuSample(
 /**
  * Result of testing a single GPU frequency point.
  */
+@Immutable
 data class FreqPointResult(
     val targetFreqHz: Long,
     val passed: Boolean,
@@ -45,6 +49,7 @@ data class FreqPointResult(
     val durationSec: Int,
 )
 
+@Immutable
 sealed class FailureReason {
     /** User tapped Stop while a point was running. */
     object AbortedByUser : FailureReason()
@@ -54,6 +59,9 @@ sealed class FailureReason {
 
     /** OpenGL renderer reported an error during the point. */
     data class RendererGlError(val glErrorHex: String) : FailureReason()
+
+    /** Kernel KGSL gpufaults counter incremented during the point. */
+    data class GpuHardwareFault(val faultCount: Int) : FailureReason()
 
     /** GPU throttled below the configured threshold for too long. */
     data class ThrottledBelow(val throttleRatioPct: Int) : FailureReason()
@@ -93,6 +101,7 @@ enum class GpuTestMode { Pinning, Freerun }
  * ViewModel should dispatch [com.ireddragonicy.konabessnext.repository.GpuStabilityRepository.runFreeStressTest]
  * instead of `runStabilityTest`.
  */
+@Immutable
 data class GpuStabilityUiState(
     val mode: GpuTestMode = GpuTestMode.Freerun,
     val isRootPinningCapable: Boolean = false,

@@ -35,12 +35,16 @@ data class DtsScanResult(
     val detectedProperties: List<String> = emptyList(),
     val gpuNodeName: String? = null, 
     val gpuModel: String? = null, 
-    val chipId: String? = null
+    val chipId: String? = null,
+    val gpuCompatible: String? = null
 )
 
 object DtsScanner {
 
-    suspend fun scan(file: File, index: Int): DtsScanResult = withContext(Dispatchers.Default) {
+    private val PWR_LEVELS_PATTERN = Regex("""qcom,gpu-pwrlevels(-\d+)?$""")
+    private val ANGLE_BRACKET_PATTERN = Regex("<([^>]+)>")
+
+    suspend fun scan(file: File, index: Int, runtimeGpuModel: String? = null): DtsScanResult = withContext(Dispatchers.Default) {
         if (!file.exists()) return@withContext DtsScanResult(false, index, "UNKNOWN", null, 0)
 
         val content = try {
@@ -50,13 +54,13 @@ object DtsScanner {
             return@withContext DtsScanResult(false, index, "UNKNOWN", null, 0)
         }
         
-        scanContent(content, index)
+        scanContent(content, index, runtimeGpuModel)
     }
 
     /**
      * Scan DTS content string directly. Dynamically figures out everything.
      */
-    suspend fun scanContent(content: String, index: Int): DtsScanResult = withContext(Dispatchers.Default) {
+    suspend fun scanContent(content: String, index: Int, runtimeGpuModel: String? = null): DtsScanResult = withContext(Dispatchers.Default) {
         if (content.isBlank()) return@withContext DtsScanResult(false, index, "UNKNOWN", null, 0)
 
         val rootNode = try {
@@ -74,27 +78,43 @@ object DtsScanner {
         val detectedModel = modelProp?.originalValue?.replace("\"", "")?.replace(";", "")?.trim()
 
         // 2. Find GPU node (kgsl-3d0 / gpu)
+        var gpuNode: DtsNode? = null
         var gpuNodeName: String? = null
         var gpuModel: String? = null
         var chipId: String? = null
+        var gpuCompatible: String? = null
+        var gpuOppPhandle: String? = null
         
         fun findGpuNode(node: DtsNode) {
             if (gpuNodeName != null) return
             val compat = node.getProperty("compatible")?.originalValue ?: ""
             if (node.name.contains("kgsl-3d0") || compat.contains("qcom,kgsl-3d0") || node.name.contains("gpu@") || compat.contains("adreno")) {
+                gpuNode = node
                 gpuNodeName = node.name
+                gpuCompatible = compat.replace("\"", "").replace(";", "").trim()
                 gpuModel = node.getProperty("qcom,gpu-model")?.originalValue
                     ?.replace("\"", "")?.replace(";", "")?.trim()
                 chipId = node.getProperty("qcom,chipid")?.originalValue
                     ?.replace(";", "")?.trim()
                     ?.let { raw ->
-                        val match = Regex("<([^>]+)>").find(raw)
-                        match?.groupValues?.get(1)?.trim() ?: raw
+                        ANGLE_BRACKET_PATTERN.find(raw)?.groupValues?.get(1)?.trim() ?: raw
                     }
+                gpuOppPhandle = node.getProperty("operating-points-v2")?.originalValue
+                    ?.replace(";", "")?.trim()
+                    ?.let { raw -> ANGLE_BRACKET_PATTERN.find(raw)?.groupValues?.get(1)?.trim() }
             }
             node.children.forEach { findGpuNode(it) }
         }
         findGpuNode(rootNode)
+
+        if (gpuModel.isNullOrBlank() && chipId.isNullOrBlank()) {
+            gpuModel = when {
+                !runtimeGpuModel.isNullOrBlank() -> runtimeGpuModel.trim()
+                gpuCompatible?.contains("qcom,adreno-gpu-gen8-9-0") == true -> "Adreno 829"
+                gpuCompatible?.contains("qcom,adreno-gpu-gen8-2-0") == true -> "Adreno 840"
+                else -> null
+            }
+        }
 
         // 3. Strategy & Bin Detection
         val binNodes = mutableListOf<DtsNode>()
@@ -128,28 +148,55 @@ object DtsScanner {
             }
         }
         
-        val levelCount = if (maxLevelValue > 0) maxLevelValue else 480
+        val levelCount = when {
+            maxLevelValue <= 0 -> 480
+            maxLevelValue <= 416 -> 416
+            maxLevelValue <= 480 -> 480
+            else -> maxLevelValue
+        }
         val maxTableLevels = if (maxLevelsCount > 0) maxLevelsCount else 15
 
-        // 5. Voltage Table Pattern Detection (OPP table style)
+        // 5. Voltage Table Pattern Detection (GPU-scoped OPP table style)
         val voltagePatterns = mutableSetOf<String>()
+        fun isDescendantOf(candidate: DtsNode, ancestor: DtsNode?): Boolean {
+            var cur = candidate.parent
+            while (cur != null) {
+                if (cur === ancestor) return true
+                cur = cur.parent
+            }
+            return false
+        }
         fun findOppTables(node: DtsNode) {
             val compat = node.getProperty("compatible")?.originalValue ?: ""
             if (node.name.contains("opp-table") || compat.contains("operating-points") || compat.contains("opp-table")) {
-                voltagePatterns.add(node.name)
+                val phandle = node.getProperty("phandle")?.originalValue?.let { raw ->
+                    ANGLE_BRACKET_PATTERN.find(raw)?.groupValues?.get(1)?.trim()
+                }
+                val isGpuNamed = node.name.contains("gpu", ignoreCase = true) ||
+                    node.name.contains("gfx", ignoreCase = true) ||
+                    node.name.contains("kgsl", ignoreCase = true) ||
+                    node.name.contains("adreno", ignoreCase = true) ||
+                    compat.contains("gpu", ignoreCase = true) ||
+                    compat.contains("gfx", ignoreCase = true) ||
+                    compat.contains("kgsl", ignoreCase = true) ||
+                    compat.contains("adreno", ignoreCase = true)
+                val isGpuLinked = (gpuOppPhandle != null && phandle == gpuOppPhandle) || isDescendantOf(node, gpuNode)
+                if (isGpuNamed || isGpuLinked) {
+                    voltagePatterns.add(node.name)
+                }
             }
             node.children.forEach { findOppTables(it) }
         }
         findOppTables(rootNode)
 
         val bestVoltPattern = voltagePatterns
-            .filter { it.contains("gpu") || it.contains("gfx") }
+            .filter { it.contains("gpu", ignoreCase = true) || it.contains("gfx", ignoreCase = true) }
             .maxByOrNull { it.length }
             ?: voltagePatterns.firstOrNull()
 
         // 6. Determine voltage type
         val hasInlineLevel = detectedProperties.any { 
-            it == "qcom,level" || it == "qcom,corner" || it == "qcom,bw-level" 
+            it == "qcom,level" || it == "qcom,cx-level" || it == "qcom,corner" || it == "qcom,bw-level" 
         }
         
         val voltageType = when {
@@ -187,14 +234,14 @@ object DtsScanner {
             detectedProperties = detectedProperties.toList().sorted(),
             gpuNodeName = gpuNodeName,
             gpuModel = gpuModel,
-            chipId = chipId
+            chipId = chipId,
+            gpuCompatible = gpuCompatible
         )
     }
 
     private fun findPwrLevels(node: DtsNode, result: MutableList<DtsNode>) {
         val compatible = node.getProperty("compatible")?.originalValue
-        val pwrLevelsPattern = Regex("""qcom,gpu-pwrlevels(-\d+)?$""")
-        val isNameMatch = pwrLevelsPattern.matches(node.name)
+        val isNameMatch = PWR_LEVELS_PATTERN.matches(node.name)
         val isCompatibleBin = compatible?.contains("qcom,gpu-pwrlevels") == true 
             && compatible.contains("bins") == false
 

@@ -12,44 +12,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.ireddragonicy.konabessnext.R
 import com.ireddragonicy.konabessnext.model.TargetPartition
 import com.ireddragonicy.konabessnext.viewmodel.*
-import com.ireddragonicy.konabessnext.viewmodel.common.*
-import com.ireddragonicy.konabessnext.viewmodel.gpu.*
-import com.ireddragonicy.konabessnext.viewmodel.memory.*
-import com.ireddragonicy.konabessnext.viewmodel.display.*
-import com.ireddragonicy.konabessnext.viewmodel.isp.*
-import com.ireddragonicy.konabessnext.viewmodel.editor.*
-import com.ireddragonicy.konabessnext.viewmodel.power.*
+import com.ireddragonicy.konabessnext.viewmodel.display.DisplayViewModel
+import com.ireddragonicy.konabessnext.viewmodel.gpu.GpuFrequencyViewModel
+import com.ireddragonicy.konabessnext.viewmodel.power.RpmhRegulatorViewModel
 
 @Composable
 fun GuiEditorContent(
     sharedViewModel: SharedDtsViewModel,
     deviceViewModel: DeviceViewModel,
     gpuFrequencyViewModel: GpuFrequencyViewModel,
-    displayViewModel: DisplayViewModel,
     onOpenCurveEditor: (Int) -> Unit
 ) {
     val isPrepared by deviceViewModel.isPrepared.collectAsState()
     val detectionState by deviceViewModel.detectionState.collectAsState()
     val selectedPartition by deviceViewModel.selectedPartition.collectAsState()
 
-    // EXPERT OPTIMIZATION: Consume the unified state from ViewModel
-    val binListState by sharedViewModel.binListState.collectAsState()
-    val detectedActiveBinIndex by sharedViewModel.detectedActiveBinIndex.collectAsState()
-    val runtimeGpuFrequencies by sharedViewModel.runtimeGpuFrequencies.collectAsState()
-
-    val bins by sharedViewModel.bins.collectAsState()
-    val binUiModels by sharedViewModel.binUiModels.collectAsState()
-
     val navigationStep by gpuFrequencyViewModel.navigationStep.collectAsState()
     val selectedBinIndex by gpuFrequencyViewModel.selectedBinIndex.collectAsState()
     val selectedLevelIndex by gpuFrequencyViewModel.selectedLevelIndex.collectAsState()
 
-    val currentChip = sharedViewModel.currentChip.collectAsState().value
-
-    val dtboNavViewModel: com.ireddragonicy.konabessnext.viewmodel.dtbo.DtboNavViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+    val dtboNavViewModel: com.ireddragonicy.konabessnext.viewmodel.dtbo.DtboNavViewModel = hiltViewModel()
     val displayNavStep by dtboNavViewModel.currentStep.collectAsState()
 
     // Back Handler Logic
@@ -103,22 +89,17 @@ fun GuiEditorContent(
                     )
                 }
                 1 -> {
-                    val scopedDisplayVM: DisplayViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val scopedDisplayVM: DisplayViewModel = hiltViewModel()
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Surface(tonalElevation = 3.dp, shadowElevation = 3.dp, modifier = Modifier.zIndex(1f)) {
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { dtboNavViewModel.currentStep.value = 0 }, modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.medium, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer)) {
-                                    Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_arrow_back), null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(androidx.compose.ui.res.stringResource(R.string.btn_back))
-                                }
-                            }
-                        }
+                        SubScreenTopBar(
+                            title = androidx.compose.ui.res.stringResource(R.string.dtbo_editor_title),
+                            onBack = { dtboNavViewModel.currentStep.value = 0 }
+                        )
                         DtboTimingEditor(displayViewModel = scopedDisplayVM)
                     }
                 }
                 2 -> {
-                    val touchViewModel: com.ireddragonicy.konabessnext.viewmodel.dtbo.TouchOverclockViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val touchViewModel: com.ireddragonicy.konabessnext.viewmodel.dtbo.TouchOverclockViewModel = hiltViewModel()
                     val touchPanels by touchViewModel.touchPanels.collectAsState()
                     TouchOverclockScreen(
                         touchPanels = touchPanels,
@@ -127,7 +108,7 @@ fun GuiEditorContent(
                     )
                 }
                 3 -> {
-                    val speakerViewModel: com.ireddragonicy.konabessnext.viewmodel.dtbo.SpeakerOverclockViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val speakerViewModel: com.ireddragonicy.konabessnext.viewmodel.dtbo.SpeakerOverclockViewModel = hiltViewModel()
                     val speakerPanels by speakerViewModel.speakerPanels.collectAsState()
                     SpeakerOverclockScreen(
                         speakerPanels = speakerPanels,
@@ -144,10 +125,9 @@ fun GuiEditorContent(
                     ?: "No compatible chipset profile selected."
                 ErrorScreen(
                     message = msg,
-                    onRetryClick = { deviceViewModel.detectChipset() },
+                    onRetryClick = { deviceViewModel.detectChipset(allowInstantCache = false) },
                     onManualSetupClick = { launchWithAutoScan = false; showManualSetup = true },
-                    onSmartScanClick = { launchWithAutoScan = true; showManualSetup = true },
-                    onSubmitDtsClick = { }
+                    onSmartScanClick = { launchWithAutoScan = true; showManualSetup = true }
                 )
             }
         }
@@ -169,74 +149,17 @@ fun GuiEditorContent(
                     )
                 }
                 1 -> {
-                    // Existing Editor Flow
-                    if (selectedBinIndex == -1) {
-                        GpuBinList(
-                            state = binListState,
-                            chipDef = currentChip,
-                            activeBinIndex = detectedActiveBinIndex,
-                            runtimeGpuFrequencies = runtimeGpuFrequencies,
-                            onBinClick = { gpuFrequencyViewModel.selectedBinIndex.value = it },
-                            onBack = { gpuFrequencyViewModel.navigationStep.value = 0 },
-                            onReload = { sharedViewModel.loadData() },
-                            onCopyBin = { source, target -> sharedViewModel.copyBinContents(source, target) }
-                        )
-                    } else if (selectedLevelIndex == -1) {
-                        val uiModels = binUiModels[selectedBinIndex]
-                        if (uiModels != null) {
-                            GpuLevelList(
-                                uiModels = uiModels,
-                                onLevelClick = { gpuFrequencyViewModel.selectedLevelIndex.value = it },
-                                onAddLevelTop = { sharedViewModel.addFrequencyWrapper(selectedBinIndex, true) },
-                                onAddLevelBottom = { sharedViewModel.addFrequencyWrapper(selectedBinIndex, false) },
-                                onDuplicateLevel = { sharedViewModel.duplicateFrequency(selectedBinIndex, it) },
-                                onDeleteLevel = { sharedViewModel.removeFrequency(selectedBinIndex, it) },
-                                onReorder = { from, to -> sharedViewModel.reorderFrequency(selectedBinIndex, from, to) },
-                                onBack = { gpuFrequencyViewModel.selectedBinIndex.value = -1 },
-                                onOpenCurveEditor = { onOpenCurveEditor(selectedBinIndex) }
-                            )
-                        } else {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        }
-                    } else {
-                        val level = bins.getOrNull(selectedBinIndex)?.levels?.getOrNull(selectedLevelIndex)
-                        if (level != null) {
-                            val strings = sharedViewModel.getLevelStrings()
-                            val values = sharedViewModel.getLevelValues()
-
-                            // Get OPP voltage by matching frequency
-                            val opps by sharedViewModel.opps.collectAsState()
-                            val oppVoltage = remember(level, opps) {
-                                val freq = level.frequency
-                                opps.find { it.frequency == freq }?.volt
-                                    ?: opps.minByOrNull { kotlin.math.abs(it.frequency - freq) }?.volt
-                            }
-
-                            GpuParamEditor(
-                                level = level,
-                                levelStrings = strings,
-                                levelValues = values,
-                                ignoreVoltTable = currentChip?.ignoreVoltTable == true,
-                                oppVoltage = oppVoltage,
-                                levelFrequency = level.frequency,
-                                onBack = { gpuFrequencyViewModel.selectedLevelIndex.value = -1 },
-                                onDeleteLevel = {
-                                    sharedViewModel.removeFrequency(selectedBinIndex, selectedLevelIndex)
-                                    gpuFrequencyViewModel.selectedLevelIndex.value = -1
-                                },
-                                onUpdateParam = { lineIdx, encoded, history ->
-                                    sharedViewModel.updateParameter(selectedBinIndex, selectedLevelIndex, lineIdx, encoded, history)
-                                },
-                                onUpdateOppVoltage = { newVolt ->
-                                    sharedViewModel.updateOppVoltage(level.frequency, newVolt)
-                                }
-                            )
-                        }
-                    }
+                    GpuFrequencyStepContent(
+                        sharedViewModel = sharedViewModel,
+                        gpuFrequencyViewModel = gpuFrequencyViewModel,
+                        selectedBinIndex = selectedBinIndex,
+                        selectedLevelIndex = selectedLevelIndex,
+                        onOpenCurveEditor = onOpenCurveEditor
+                    )
                 }
                 2 -> {
                     // DDR / LLCC Memory Editor
-                    val ddrViewModel: com.ireddragonicy.konabessnext.viewmodel.memory.DdrViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val ddrViewModel: com.ireddragonicy.konabessnext.viewmodel.memory.DdrViewModel = hiltViewModel()
                     val ddrMemoryTables by ddrViewModel.memoryTables.collectAsState()
                     DdrEditorScreen(
                         memoryTables = ddrMemoryTables,
@@ -248,7 +171,7 @@ fun GuiEditorContent(
                 }
                 3 -> {
                     // UFS Editor
-                    val ufsViewModel: com.ireddragonicy.konabessnext.viewmodel.memory.UfsViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val ufsViewModel: com.ireddragonicy.konabessnext.viewmodel.memory.UfsViewModel = hiltViewModel()
                     val ufsTables by ufsViewModel.ufsTables.collectAsState()
                     UfsEditorScreen(
                         ufsTables = ufsTables,
@@ -257,7 +180,7 @@ fun GuiEditorContent(
                     )
                 }
                 4 -> {
-                    val gmuViewModel: com.ireddragonicy.konabessnext.viewmodel.gpu.GmuViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val gmuViewModel: com.ireddragonicy.konabessnext.viewmodel.gpu.GmuViewModel = hiltViewModel()
                     val gmuTables by gmuViewModel.gmuTables.collectAsState()
                     GmuEditorScreen(
                         gmuTables = gmuTables,
@@ -268,7 +191,7 @@ fun GuiEditorContent(
                     )
                 }
                 5 -> {
-                    val ispViewModel: com.ireddragonicy.konabessnext.viewmodel.isp.CamIspViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val ispViewModel: com.ireddragonicy.konabessnext.viewmodel.isp.CamIspViewModel = hiltViewModel()
                     val ispTables by ispViewModel.ispTables.collectAsState()
                     com.ireddragonicy.konabessnext.ui.compose.CamIspEditorScreen(
                         ispTables = ispTables,
@@ -277,7 +200,7 @@ fun GuiEditorContent(
                     )
                 }
                 6 -> {
-                    val gpuBandwidthViewModel: com.ireddragonicy.konabessnext.viewmodel.gpu.GpuBandwidthViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val gpuBandwidthViewModel: com.ireddragonicy.konabessnext.viewmodel.gpu.GpuBandwidthViewModel = hiltViewModel()
                     val bandwidthTables by gpuBandwidthViewModel.bandwidthTables.collectAsState()
                     com.ireddragonicy.konabessnext.ui.compose.GpuBandwidthScreen(
                         bandwidthTables = bandwidthTables,
@@ -286,7 +209,7 @@ fun GuiEditorContent(
                     )
                 }
                 7 -> {
-                    val sdeViewModel: com.ireddragonicy.konabessnext.viewmodel.display.SdeLimitViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val sdeViewModel: com.ireddragonicy.konabessnext.viewmodel.display.SdeLimitViewModel = hiltViewModel()
                     val sdeLimits by sdeViewModel.sdeLimits.collectAsState()
                     com.ireddragonicy.konabessnext.ui.compose.display.SdeLimitScreen(
                         sdeLimits = sdeLimits,
@@ -297,7 +220,7 @@ fun GuiEditorContent(
                     )
                 }
                 8 -> {
-                    val rpmhViewModel: RpmhRegulatorViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                    val rpmhViewModel: RpmhRegulatorViewModel = hiltViewModel()
                     val rpmhRegulators by rpmhViewModel.rpmhRegulators.collectAsState()
                     com.ireddragonicy.konabessnext.ui.compose.power.RpmhRegulatorScreen(
                         regulators = rpmhRegulators,
@@ -306,6 +229,85 @@ fun GuiEditorContent(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GpuFrequencyStepContent(
+    sharedViewModel: SharedDtsViewModel,
+    gpuFrequencyViewModel: GpuFrequencyViewModel,
+    selectedBinIndex: Int,
+    selectedLevelIndex: Int,
+    onOpenCurveEditor: (Int) -> Unit
+) {
+    val binListState by sharedViewModel.binListState.collectAsState()
+    val detectedActiveBinIndex by sharedViewModel.detectedActiveBinIndex.collectAsState()
+    val runtimeGpuFrequencies by sharedViewModel.runtimeGpuFrequencies.collectAsState()
+    val bins by sharedViewModel.bins.collectAsState()
+    val binUiModels by sharedViewModel.binUiModels.collectAsState()
+    val currentChip by sharedViewModel.currentChip.collectAsState()
+
+    if (selectedBinIndex == -1) {
+        GpuBinList(
+            state = binListState,
+            chipDef = currentChip,
+            activeBinIndex = detectedActiveBinIndex,
+            runtimeGpuFrequencies = runtimeGpuFrequencies,
+            onBinClick = { gpuFrequencyViewModel.selectedBinIndex.value = it },
+            onBack = { gpuFrequencyViewModel.navigationStep.value = 0 },
+            onReload = { sharedViewModel.loadData() },
+            onCopyBin = { source, target -> sharedViewModel.copyBinContents(source, target) }
+        )
+    } else if (selectedLevelIndex == -1) {
+        val uiModels = binUiModels[selectedBinIndex]
+        if (uiModels != null) {
+            GpuLevelList(
+                uiModels = uiModels,
+                onLevelClick = { gpuFrequencyViewModel.selectedLevelIndex.value = it },
+                onAddLevelTop = { sharedViewModel.addFrequencyWrapper(selectedBinIndex, true) },
+                onAddLevelBottom = { sharedViewModel.addFrequencyWrapper(selectedBinIndex, false) },
+                onDuplicateLevel = { sharedViewModel.duplicateFrequency(selectedBinIndex, it) },
+                onDeleteLevel = { sharedViewModel.removeFrequency(selectedBinIndex, it) },
+                onReorder = { from, to -> sharedViewModel.reorderFrequency(selectedBinIndex, from, to) },
+                onBack = { gpuFrequencyViewModel.selectedBinIndex.value = -1 },
+                onOpenCurveEditor = { onOpenCurveEditor(selectedBinIndex) }
+            )
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        }
+    } else {
+        val level = bins.getOrNull(selectedBinIndex)?.levels?.getOrNull(selectedLevelIndex)
+        if (level != null) {
+            val strings = sharedViewModel.getLevelStrings()
+            val values = sharedViewModel.getLevelValues()
+
+            val opps by sharedViewModel.opps.collectAsState()
+            val oppVoltage = remember(level, opps) {
+                val freq = level.frequency
+                opps.find { it.frequency == freq }?.volt
+                    ?: opps.minByOrNull { kotlin.math.abs(it.frequency - freq) }?.volt
+            }
+
+            GpuParamEditor(
+                level = level,
+                levelStrings = strings,
+                levelValues = values,
+                ignoreVoltTable = currentChip?.ignoreVoltTable == true,
+                oppVoltage = oppVoltage,
+                levelFrequency = level.frequency,
+                onBack = { gpuFrequencyViewModel.selectedLevelIndex.value = -1 },
+                onDeleteLevel = {
+                    sharedViewModel.removeFrequency(selectedBinIndex, selectedLevelIndex)
+                    gpuFrequencyViewModel.selectedLevelIndex.value = -1
+                },
+                onUpdateParam = { lineIdx, encoded, history ->
+                    sharedViewModel.updateParameter(selectedBinIndex, selectedLevelIndex, lineIdx, encoded, history)
+                },
+                onUpdateOppVoltage = { newVolt ->
+                    sharedViewModel.updateOppVoltage(level.frequency, newVolt)
+                }
+            )
         }
     }
 }

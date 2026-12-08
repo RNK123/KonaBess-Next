@@ -3,10 +3,18 @@ package com.ireddragonicy.konabessnext.core.processor
 import com.ireddragonicy.konabessnext.model.DtbType
 import com.ireddragonicy.konabessnext.model.TargetPartition
 import com.ireddragonicy.konabessnext.repository.ShellRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
+import java.security.MessageDigest
 import java.util.Arrays
+import java.util.Properties
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -240,7 +248,7 @@ class BootImageProcessor @Inject constructor(
             return DtbType.DTBO
         }
 
-        val result = shellRepository.execAdaptive("cd $filesDir && $magiskbootPath unpack ${partition.imageFileName}")
+        val result = shellRepository.execAdaptive("cd $filesDir && $magiskbootPath unpack -n ${partition.imageFileName}")
         if (!result.isSuccess) {
             val errMsg = result.err.joinToString("\n").ifEmpty { result.out.joinToString("\n") }
             throw Exception("Failed to unpack boot image: $errMsg")
@@ -287,28 +295,63 @@ class BootImageProcessor @Inject constructor(
             } else i++
         }
 
+        val origDtbsDir = File(filesDir, "orig_dtbs").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
         for (idx in offsets.indices) {
             val start = offsets[idx]
             val end = if (idx + 1 < offsets.size) offsets[idx + 1] else data.size
+            val chunk = Arrays.copyOfRange(data, start, end)
             Files.deleteIfExists(Paths.get(filesDir, "$idx.dtb"))
-            Files.write(Paths.get(filesDir, "$idx.dtb"), Arrays.copyOfRange(data, start, end))
+            Files.write(Paths.get(filesDir, "$idx.dtb"), chunk)
+            Files.write(Paths.get(origDtbsDir.absolutePath, "$idx.dtb"), chunk)
         }
         shellRepository.execAndCheck("cd \"$filesDir\" && rm -f \"${dtbFile.name}\"")
 
-        // Convert all to DTS
-        for (idx in offsets.indices) {
-            val convertResult = shellRepository.execAdaptive(
-                "cd \"$filesDir\" && \"$dtcPath\" -I dtb -O dts \"$idx.dtb\" -o \"$idx.dts\""
-            )
-            if (!convertResult.isSuccess) {
-                throw Exception(
-                    "Failed to convert split DTB index $idx:\n${renderShellFailure(convertResult.err, convertResult.out)}"
-                )
-            }
-            File(filesDir, "$idx.dtb").delete()
+        // Convert all to DTS in parallel (bounded to 4 workers)
+        val hashes = Properties()
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            offsets.indices.map { idx ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val convertResult = shellRepository.execAdaptive(
+                            "cd \"$filesDir\" && \"$dtcPath\" -I dtb -O dts \"$idx.dtb\" -o \"$idx.dts\""
+                        )
+                        if (!convertResult.isSuccess) {
+                            throw Exception(
+                                "Failed to convert split DTB index $idx:\n${renderShellFailure(convertResult.err, convertResult.out)}"
+                            )
+                        }
+                        File(filesDir, "$idx.dtb").delete()
+                        val dtsHash = sha256Hex(File(filesDir, "$idx.dts"))
+                        synchronized(hashes) {
+                            hashes.setProperty(idx.toString(), dtsHash)
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        File(origDtbsDir, "dts_hashes.properties").outputStream().use { out ->
+            hashes.store(out, null)
         }
 
         return offsets.size
+    }
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16384)
+            var read = input.read(buf)
+            while (read > 0) {
+                digest.update(buf, 0, read)
+                read = input.read(buf)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private suspend fun splitAndConvertDtbo(filesDir: String, dtcPath: String): Int {
@@ -373,11 +416,25 @@ class BootImageProcessor @Inject constructor(
         dtbType: DtbType?,
         partition: TargetPartition = TargetPartition.BOOT
     ) {
-        // Compile DTS to DTB
+        // Compile modified DTS to DTB; reuse pristine orig_dtbs/*.dtb for untouched ones
+        val origDtbsDir = File(filesDir, "orig_dtbs")
+        val origHashes = Properties().apply {
+            val hashFile = File(origDtbsDir, "dts_hashes.properties")
+            if (hashFile.exists()) {
+                runCatching { hashFile.inputStream().use { load(it) } }
+            }
+        }
         for (i in 0 until dtbCount) {
             val sourceDts = File(filesDir, "$i.dts")
             if (!sourceDts.exists()) {
                 throw Exception("Missing source DTS file: ${sourceDts.absolutePath}")
+            }
+
+            val origDtb = File(origDtbsDir, "$i.dtb")
+            val expectedHash = origHashes.getProperty(i.toString())
+            if (origDtb.exists() && expectedHash != null && sha256Hex(sourceDts) == expectedHash) {
+                origDtb.copyTo(File(filesDir, "$i.dtb"), overwrite = true)
+                continue
             }
 
             var compileResult = shellRepository.execAdaptive(
@@ -472,7 +529,7 @@ class BootImageProcessor @Inject constructor(
                                 entries = entriesWithMeta.map { it.second }
                             )
                             dtboMetadataByDir[filesDir] = metadata
-                            saveDtboMetadata(filesDir, metadata!!)
+                            saveDtboMetadata(filesDir, metadata)
                         } else {
                              // Maybe it was concatenanted?
                              val split = extractRawConcatenatedDtbs(data)
@@ -483,7 +540,7 @@ class BootImageProcessor @Inject constructor(
                                      entries = split.map { DtboEntryMeta(0, 0, intArrayOf(0, 0, 0, 0)) }
                                  )
                                  dtboMetadataByDir[filesDir] = metadata
-                                 saveDtboMetadata(filesDir, metadata!!)
+                                 saveDtboMetadata(filesDir, metadata)
                              }
                         }
                     } catch (e: Exception) {

@@ -1,24 +1,37 @@
 package com.ireddragonicy.konabessnext.viewmodel
 
-
-import com.ireddragonicy.konabessnext.viewmodel.common.UiState
-
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.ireddragonicy.konabessnext.R
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
+@Immutable
+data class ThemeConfig(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val colorPalette: String = "Green",
+    val isDynamicColor: Boolean = true,
+    val isAmoledMode: Boolean = false
+)
+
+@Immutable
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val language: String = "en",
@@ -42,11 +55,24 @@ class SettingsViewModel @Inject constructor(
     private val repository: com.ireddragonicy.konabessnext.repository.SettingsRepository
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SettingsUiState())
+    private val _uiState = MutableStateFlow(readInitialUiState())
     val uiState = _uiState.asStateFlow()
-    
-    // Updater
-    val updateStatus = _uiState.asStateFlow() 
+
+    val themeConfig: StateFlow<ThemeConfig> = _uiState
+        .map { ThemeConfig(it.themeMode, it.colorPalette, it.isDynamicColor, it.isAmoledMode) }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            with(_uiState.value) { ThemeConfig(themeMode, colorPalette, isDynamicColor, isAmoledMode) }
+        )
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
 
     companion object {
         const val PREFS_NAME = "KonaBessSettings"
@@ -83,14 +109,16 @@ class SettingsViewModel @Inject constructor(
     }
 
     init {
-        loadSettings()
-        // Only check for updates on startup if setting is enabled
-        if (repository.isAutoCheckUpdate()) {
-            checkForUpdates()
+        // Defer automatic update check so cold start doesn't contend with OkHttp/TLS initialization
+        viewModelScope.launch {
+            delay(3_000L)
+            if (repository.isAutoCheckUpdate()) {
+                checkForUpdates()
+            }
         }
     }
 
-    private fun loadSettings() {
+    private fun readInitialUiState(): SettingsUiState {
         // Theme
         val themeMode = when (repository.getTheme()) {
             THEME_LIGHT -> ThemeMode.LIGHT
@@ -102,50 +130,31 @@ class SettingsViewModel @Inject constructor(
         val language = repository.getLanguage()
 
         // Freq Unit
-        val freqUnitInt = repository.getFrequencyUnit()
-        val freqUnit = when(freqUnitInt) {
+        val freqUnit = when (repository.getFrequencyUnit()) {
             FREQ_UNIT_HZ -> "Hz"
             FREQ_UNIT_GHZ -> "GHz"
             else -> "MHz"
         }
 
-        // Auto Save
-        val autoSave = repository.isAutoSave()
-        
         // Customization
-        val amoledMode = repository.isAmoledMode()
         val paletteInt = repository.getColorPalette()
         val paletteName = getPaletteName(paletteInt)
         val dynamicColor = paletteInt == PALETTE_DYNAMIC
-        // Update Channel
-        val updateChannel = repository.getUpdateChannel()
-        
-        // Auto Check Update
-        val autoCheckUpdate = repository.isAutoCheckUpdate()
-        
-        // Root Mode
-        val isRootMode = repository.isRootMode()
 
-        // Dim brightness during stress tests (on by default — same default we
-        // use at the UiState level so the first launch already has it on).
-        val dimBrightness = repository.isDimBrightnessDuringStress()
-
-        _uiState.update {
-            it.copy(
-                themeMode = themeMode,
-                language = language,
-                frequencyUnit = freqUnit,
-                autoSave = autoSave,
-                isDynamicColor = dynamicColor,
-                isAmoledMode = amoledMode,
-                colorPalette = paletteName,
-                updateChannel = updateChannel,
-                isAutoCheckUpdate = autoCheckUpdate,
-                isRootMode = isRootMode,
-                isDimBrightnessDuringStress = dimBrightness,
-                exportPath = repository.getExportPathDisplay()
-            )
-        }
+        return SettingsUiState(
+            themeMode = themeMode,
+            language = language,
+            frequencyUnit = freqUnit,
+            autoSave = repository.isAutoSave(),
+            isDynamicColor = dynamicColor,
+            isAmoledMode = repository.isAmoledMode(),
+            colorPalette = paletteName,
+            updateChannel = repository.getUpdateChannel(),
+            isAutoCheckUpdate = repository.isAutoCheckUpdate(),
+            isRootMode = repository.isRootMode(),
+            isDimBrightnessDuringStress = repository.isDimBrightnessDuringStress(),
+            exportPath = repository.getExportPathDisplay()
+        )
     }
     
     // Actions
@@ -253,13 +262,12 @@ class SettingsViewModel @Inject constructor(
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val client = OkHttpClient()
                 val request = Request.Builder()
                     .url(url)
                     .header("Accept", "application/vnd.github.v3+json")
                     .build()
                     
-                client.newCall(request).execute().use { response ->
+                httpClient.newCall(request).execute().use { response ->
                      if (!response.isSuccessful) {
                          if (isManual) {
                              _uiState.update { it.copy(updateStatus = UpdateStatus.Error("Network error: ${response.code}")) }
@@ -344,12 +352,14 @@ class SettingsViewModel @Inject constructor(
 }
 
 // Data classes
+@Immutable
 data class GitHubRelease(
     val tagName: String,
     val htmlUrl: String,
     val body: String
 )
 
+@Immutable
 sealed class UpdateStatus {
     object Idle : UpdateStatus()
     object Checking : UpdateStatus()

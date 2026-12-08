@@ -366,8 +366,7 @@ class GpuStabilityViewModel @Inject constructor(
         when (event) {
             is GpuStabilityRepository.TestEvent.SampleCollected -> {
                 val sample = event.sample
-                val maxTemp = sequenceOf(_uiState.value.maxGpuTempC, sample.temperatureC)
-                    .filterNotNull().maxOrNull()
+                val maxTemp = maxTempOf(_uiState.value.maxGpuTempC, sample.temperatureC)
                 _uiState.update { current ->
                     current.copy(
                         currentSamples = current.currentSamples + sample,
@@ -478,13 +477,10 @@ class GpuStabilityViewModel @Inject constructor(
         elapsedJob = null
     }
 
-    /**
-     * Append the latest GPU sample to the running point. Called from a polling job in
-     * the UI layer (because samples arrive at ~1 Hz and we don't want them to live
-     * inside the repository's coroutine).
-     */
-    fun ingestSample(sample: GpuSample) {
-        _uiState.update { it.copy(currentSamples = it.currentSamples + sample) }
+    private fun maxTempOf(a: Float?, b: Float?): Float? = when {
+        a == null -> b
+        b == null -> a
+        else -> maxOf(a, b)
     }
 
     override fun onCleared() {
@@ -495,6 +491,5 @@ class GpuStabilityViewModel @Inject constructor(
         // down, regardless of whether the test was running. Idempotent — if
         // we were never dimmed, this is a no-op.
         restoreWindowBrightness()
-        viewModelScope.launch { stabilityRepository.cancelTest() }
     }
 }

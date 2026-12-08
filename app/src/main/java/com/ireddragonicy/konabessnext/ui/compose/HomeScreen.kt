@@ -41,17 +41,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.activity.compose.BackHandler
 import android.net.Uri
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.ireddragonicy.konabessnext.R
 import com.ireddragonicy.konabessnext.model.TargetPartition
 import com.ireddragonicy.konabessnext.utils.BinDiffResult
 import com.ireddragonicy.konabessnext.viewmodel.*
-import com.ireddragonicy.konabessnext.viewmodel.common.*
-import com.ireddragonicy.konabessnext.viewmodel.gpu.*
-import com.ireddragonicy.konabessnext.viewmodel.memory.*
-import com.ireddragonicy.konabessnext.viewmodel.display.*
-import com.ireddragonicy.konabessnext.viewmodel.isp.*
 import com.ireddragonicy.konabessnext.viewmodel.editor.*
+import com.ireddragonicy.konabessnext.viewmodel.gpu.GpuFrequencyViewModel
 import kotlinx.coroutines.launch
 
 @Composable
@@ -59,8 +55,6 @@ fun HomeScreen(
     deviceViewModel: DeviceViewModel,
     gpuFrequencyViewModel: GpuFrequencyViewModel,
     sharedViewModel: SharedDtsViewModel,
-    displayViewModel: DisplayViewModel,
-    highlightCache: Map<Int, androidx.compose.ui.text.AnnotatedString> = emptyMap(),
     onStartRepack: () -> Unit,
     onSelectionDragStateChanged: (Boolean) -> Unit = {}
 ) {
@@ -73,22 +67,14 @@ fun HomeScreen(
     val visualTreeViewModel: VisualTreeViewModel = hiltViewModel()
     val dtboNavViewModel: com.ireddragonicy.konabessnext.viewmodel.dtbo.DtboNavViewModel = hiltViewModel()
 
-    // Load data when extracted (Preserves state across rotation/theme change)
-    LaunchedEffect(isFilesExtracted) {
-        if (isFilesExtracted) {
+    // Load data once when extracted, and reload on subsequent import triggers
+    var lastHandledReload by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(isFilesExtracted, reloadTrigger) {
+        if (isFilesExtracted && lastHandledReload != reloadTrigger) {
+            lastHandledReload = reloadTrigger
             sharedViewModel.loadData()
             textEditorViewModel.setActivePartition(selectedPartition)
             visualTreeViewModel.setActivePartition(selectedPartition)
-            if (selectedPartition == TargetPartition.DTBO) {
-                dtboNavViewModel.loadData()
-            }
-        }
-    }
-    
-    // Reload data when import triggers it (reloadTrigger > 0 means import happened)
-    LaunchedEffect(reloadTrigger) {
-        if (reloadTrigger > 0) {
-            sharedViewModel.loadData()
             if (selectedPartition == TargetPartition.DTBO) {
                 dtboNavViewModel.loadData()
             }
@@ -109,7 +95,6 @@ fun HomeScreen(
             deviceViewModel = deviceViewModel,
             gpuFrequencyViewModel = gpuFrequencyViewModel,
             sharedViewModel = sharedViewModel,
-            displayViewModel = displayViewModel,
             onStartRepack = onStartRepack,
             onSelectionDragStateChanged = onSelectionDragStateChanged
         )
@@ -160,10 +145,9 @@ fun InitialSetupScreen(deviceViewModel: DeviceViewModel) {
                 // Only root mode reaches Error state now; non-root shows toast + stays on import screen
                 ErrorScreen(
                     message = (detectionState as UiState.Error).message.asString(),
-                    onRetryClick = { deviceViewModel.detectChipset() },
+                    onRetryClick = { deviceViewModel.detectChipset(allowInstantCache = false) },
                     onManualSetupClick = { showManualSetup = false },
-                    onSmartScanClick = { showManualSetup = true },
-                    onSubmitDtsClick = { }
+                    onSmartScanClick = { showManualSetup = true }
                 )
             }
             else -> {
@@ -184,7 +168,6 @@ fun GpuEditorMainContent(
     deviceViewModel: DeviceViewModel,
     gpuFrequencyViewModel: GpuFrequencyViewModel,
     sharedViewModel: SharedDtsViewModel,
-    displayViewModel: DisplayViewModel,
     onStartRepack: () -> Unit,
     onSelectionDragStateChanged: (Boolean) -> Unit = {}
 ) {
@@ -209,24 +192,12 @@ fun GpuEditorMainContent(
     val history = if (isDtboPartition) displayHistory else gpuHistory
     val currentMode by sharedViewModel.viewMode.collectAsState()
 
-    val selectedBinIndex by gpuFrequencyViewModel.selectedBinIndex.collectAsState()
-    val selectedLevelIndex by gpuFrequencyViewModel.selectedLevelIndex.collectAsState()
-
     // Local State for Curve Editor Overlay (Keeps BottomBar visible)
     var activeCurveEditorBinId by remember { mutableIntStateOf(-1) }
 
     // Handle Back Press for Curve Editor
     BackHandler(enabled = activeCurveEditorBinId != -1) {
         activeCurveEditorBinId = -1
-    }
-
-    // Handle Back Press for Editor Navigation (Only if Curve Editor is closed)
-    BackHandler(enabled = activeCurveEditorBinId == -1 && selectedBinIndex != -1) {
-        if (selectedLevelIndex != -1) {
-            gpuFrequencyViewModel.selectedLevelIndex.value = -1
-        } else {
-            gpuFrequencyViewModel.selectedBinIndex.value = -1
-        }
     }
 
     var activeSheet by remember { mutableStateOf(WorkbenchSheetType.NONE) }
@@ -477,50 +448,65 @@ fun GpuEditorMainContent(
                 isRootMode = isRootMode
             )
 
-            // Editor Mode Stack
+            // Editor Mode Stack (lazy-mount Text/Tree editors on first visit, then keep alive)
+            var hasOpenedTextMode by remember { mutableStateOf(false) }
+            var hasOpenedTreeMode by remember { mutableStateOf(false) }
+            LaunchedEffect(currentMode) {
+                when (currentMode) {
+                    SharedDtsViewModel.ViewMode.TEXT_ADVANCED -> hasOpenedTextMode = true
+                    SharedDtsViewModel.ViewMode.VISUAL_TREE -> hasOpenedTreeMode = true
+                    else -> Unit
+                }
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 
                 // GUI Mode
                 val isGui = currentMode == SharedDtsViewModel.ViewMode.MAIN_EDITOR
-                val guiAlpha by animateFloatAsState(targetValue = if (isGui) 1f else 0f, label = "guiAlpha")
+                val guiAlphaState = animateFloatAsState(targetValue = if (isGui) 1f else 0f, label = "guiAlpha")
                 Box(
                     modifier = Modifier.fillMaxSize().graphicsLayer {
-                        alpha = guiAlpha
+                        val a = guiAlphaState.value
+                        alpha = a
                         // Move far offscreen when inactive to prevent touch interception
-                        translationX = if (isGui || guiAlpha > 0f) 0f else 100000f
+                        translationX = if (isGui || a > 0f) 0f else 100000f
                     }
                 ) {
                     GuiEditorContent(
                         sharedViewModel = sharedViewModel,
                         deviceViewModel = deviceViewModel,
                         gpuFrequencyViewModel = gpuFrequencyViewModel,
-                        displayViewModel = displayViewModel,
                         onOpenCurveEditor = { binId -> activeCurveEditorBinId = binId }
                     )
                 }
 
                 // Text Mode (Sora Editor)
-                val isText = currentMode == SharedDtsViewModel.ViewMode.TEXT_ADVANCED
-                val textAlpha by animateFloatAsState(targetValue = if (isText) 1f else 0f, label = "textAlpha")
-                Box(
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                        alpha = textAlpha
-                        translationX = if (isText || textAlpha > 0f) 0f else 100000f
+                if (hasOpenedTextMode) {
+                    val isText = currentMode == SharedDtsViewModel.ViewMode.TEXT_ADVANCED
+                    val textAlphaState = animateFloatAsState(targetValue = if (isText) 1f else 0f, label = "textAlpha")
+                    Box(
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            val a = textAlphaState.value
+                            alpha = a
+                            translationX = if (isText || a > 0f) 0f else 100000f
+                        }
+                    ) {
+                        UnifiedDtsEditorScreen(onSelectionDragStateChanged = onSelectionDragStateChanged)
                     }
-                ) {
-                    UnifiedDtsEditorScreen(onSelectionDragStateChanged = onSelectionDragStateChanged)
                 }
 
                 // Tree Mode
-                val isTree = currentMode == SharedDtsViewModel.ViewMode.VISUAL_TREE
-                val treeAlpha by animateFloatAsState(targetValue = if (isTree) 1f else 0f, label = "treeAlpha")
-                Box(
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                        alpha = treeAlpha
-                        translationX = if (isTree || treeAlpha > 0f) 0f else 100000f
+                if (hasOpenedTreeMode) {
+                    val isTree = currentMode == SharedDtsViewModel.ViewMode.VISUAL_TREE
+                    val treeAlphaState = animateFloatAsState(targetValue = if (isTree) 1f else 0f, label = "treeAlpha")
+                    Box(
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            val a = treeAlphaState.value
+                            alpha = a
+                            translationX = if (isTree || a > 0f) 0f else 100000f
+                        }
+                    ) {
+                        VisualTreeContent()
                     }
-                ) {
-                    VisualTreeContent()
                 }
             }
         }

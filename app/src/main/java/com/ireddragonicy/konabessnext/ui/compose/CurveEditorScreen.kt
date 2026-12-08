@@ -6,7 +6,9 @@ import android.graphics.Color as AndroidColor
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -88,13 +90,7 @@ fun CurveEditorScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val currentBinName = remember(bin, context, currentChip) {
         if (bin == null) return@remember context.getString(R.string.bin_id_format, currentBinId)
-        val speedBinLine = bin.header.find { it.contains("qcom,speed-bin") }
-        val realBinId = if (speedBinLine != null) {
-            val extracted = com.ireddragonicy.konabessnext.utils.DtsHelper.extractLongValue(speedBinLine)
-            if (extracted != -1L) extracted.toInt() else bin.id
-        } else {
-            bin.id
-        }
+        val realBinId = extractRealBinId(bin)
         try {
             com.ireddragonicy.konabessnext.utils.ChipStringHelper.convertBins(realBinId, context, currentChip)
         } catch (e: Exception) {
@@ -180,19 +176,10 @@ fun CurveEditorScreen(
             onDismissRequest = { showBinDialog = false },
             title = { Text(stringResource(R.string.select_frequency_table_bin)) },
             text = {
-                val context = androidx.compose.ui.platform.LocalContext.current
                 Column {
                     bins.forEach { item ->
                         val isSelected = item.id == currentBinId
-                        
-                        // Fix for Bin Naming (Sync with GpuBinList logic)
-                        val speedBinLine = item.header.find { it.contains("qcom,speed-bin") }
-                        val realBinId = if (speedBinLine != null) {
-                            val extracted = com.ireddragonicy.konabessnext.utils.DtsHelper.extractLongValue(speedBinLine)
-                            if (extracted != -1L) extracted.toInt() else item.id
-                        } else {
-                            item.id
-                        }
+                        val realBinId = extractRealBinId(item)
                         
                         val binName = remember(realBinId, context, currentChip) {
                             try {
@@ -234,6 +221,7 @@ fun CurveEditorScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             GpuEditorToolbar(
                 isDirty = effectiveIsDirty, // Pass effective dirty state
@@ -318,13 +306,14 @@ fun CurveEditorScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 0.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp)
                             .padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(stringResource(R.string.lock_axis), style = MaterialTheme.typography.labelMedium)
-                        AxisLockMode.values().forEach { mode ->
+                        AxisLockMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = axisLockMode == mode,
                                 onClick = { axisLockMode = mode },
@@ -364,6 +353,26 @@ fun CurveEditorScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         
+                        class CurveTouchHolder {
+                            var axisLockMode: AxisLockMode = AxisLockMode.FREE
+                            var bins: List<com.ireddragonicy.konabessnext.model.Bin> = emptyList()
+                            var currentBinId: Int = -1
+                            var globalOffset: Float = 0f
+                        }
+                        class CurveChartCache {
+                            var lastChartData: List<Entry>? = null
+                            var lastPrimaryColor: Int = 0
+                            var lastOnSurfaceColor: Int = 0
+                            var lastSurfaceColor: Int = 0
+                        }
+                        val touchHolder = remember { CurveTouchHolder() }.apply {
+                            this.axisLockMode = axisLockMode
+                            this.bins = bins
+                            this.currentBinId = currentBinId
+                            this.globalOffset = globalOffset
+                        }
+                        val chartCache = remember { CurveChartCache() }
+
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { context ->
@@ -375,6 +384,7 @@ fun CurveEditorScreen(
                                     setPinchZoom(false) // Disable pinch zoom to enforce X-only scaling via separate flags
                                     setScaleYEnabled(false) // Disable Y scaling (zoom)
                                     setScaleXEnabled(true)  // Enable X scaling (zoom)
+                                    maxHighlightDistance = 30f // Reduce highlight distance to allow easier zooming
                                     
                                     xAxis.position = XAxis.XAxisPosition.BOTTOM
                                     xAxis.textColor = onSurfaceColor
@@ -406,11 +416,80 @@ fun CurveEditorScreen(
                                     
                                     setNoDataText(context.getString(R.string.no_data_available))
                                     setNoDataTextColor(onSurfaceColor)
+
+                                    setOnTouchListener(object : View.OnTouchListener {
+                                        var draggedEntry: Entry? = null
+                                        var dragStartPos: Pair<Float, Float>? = null
+
+                                        override fun onTouch(v: View, event: MotionEvent): Boolean {
+                                            val viewChart = v as LineChart
+
+                                            when (event.action) {
+                                                MotionEvent.ACTION_DOWN -> {
+                                                    val h = viewChart.getHighlightByTouchPoint(event.x, event.y)
+                                                    if (h != null) {
+                                                        val set = viewChart.data.getDataSetByIndex(h.dataSetIndex)
+                                                        val e = set.getEntryForXValue(h.x, h.y)
+                                                        draggedEntry = e
+                                                        dragStartPos = Pair(e.x, e.y)
+                                                        viewChart.isDragEnabled = false
+                                                        return true
+                                                    }
+                                                }
+                                                MotionEvent.ACTION_MOVE -> {
+                                                    draggedEntry?.let { entry ->
+                                                        val trans = viewChart.getTransformer(YAxis.AxisDependency.LEFT)
+                                                        val values = trans.getValuesByTouchPoint(event.x, event.y)
+                                                        var newX = values.x.toFloat()
+                                                        var newY = values.y.toFloat()
+
+                                                        when (touchHolder.axisLockMode) {
+                                                            AxisLockMode.VERTICAL -> newX = dragStartPos?.first ?: newX
+                                                            AxisLockMode.HORIZONTAL -> newY = dragStartPos?.second ?: newY
+                                                            AxisLockMode.FREE -> {}
+                                                        }
+
+                                                        entry.x = newX
+                                                        entry.y = newY
+                                                        viewChart.notifyDataSetChanged()
+                                                        viewChart.invalidate()
+                                                        return true
+                                                    }
+                                                }
+                                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                                    draggedEntry?.let { entry ->
+                                                        val levelIdx = entry.data as Int
+                                                        val binIdx = touchHolder.bins.indexOfFirst { it.id == touchHolder.currentBinId }
+                                                        if (binIdx != -1) {
+                                                            val rawFreq = (entry.y - touchHolder.globalOffset).roundToInt()
+                                                            val finalFreq = if (rawFreq < 0) 0 else rawFreq
+                                                            val finalVolt = entry.x.roundToInt()
+                                                            sharedViewModel.updateBinLevel(binIdx, levelIdx, finalFreq, finalVolt)
+                                                        }
+                                                        draggedEntry = null
+                                                        dragStartPos = null
+                                                        viewChart.isDragEnabled = true
+                                                        return true
+                                                    }
+                                                }
+                                            }
+                                            return viewChart.onTouchEvent(event)
+                                        }
+                                    })
                                 }
                             },
                             update = { chart ->
-                                // Update Data
-                                if (chartData.isNotEmpty()) {
+                                val changed = chartCache.lastChartData !== chartData ||
+                                    chartCache.lastPrimaryColor != primaryColor ||
+                                    chartCache.lastOnSurfaceColor != onSurfaceColor ||
+                                    chartCache.lastSurfaceColor != surfaceColor
+
+                                if (changed && chartData.isNotEmpty()) {
+                                    chartCache.lastChartData = chartData
+                                    chartCache.lastPrimaryColor = primaryColor
+                                    chartCache.lastOnSurfaceColor = onSurfaceColor
+                                    chartCache.lastSurfaceColor = surfaceColor
+
                                     val dataSet = LineDataSet(chartData, "V/F Curve").apply {
                                         color = primaryColor
                                         setCircleColor(primaryColor)
@@ -437,98 +516,7 @@ fun CurveEditorScreen(
                                         highLightColor = AndroidColor.WHITE
                                     }
                                     
-                                    val lineData = LineData(dataSet)
-                                    chart.data = lineData
-                                    
-                                    // Setup Touch Listener for Dragging Points and Handling Zoom
-                                    // We set it here to capture the latest 'bins', 'currentBinId', 'globalOffset', 'sharedViewModel'
-                                    chart.maxHighlightDistance = 30f // Reduce highlight distance to allow easier zooming
-                                    
-                                    chart.setOnTouchListener(object : View.OnTouchListener {
-                                        var draggedEntry: Entry? = null
-                                        var dragStartPos: Pair<Float, Float>? = null
-
-                                        override fun onTouch(v: View, event: MotionEvent): Boolean {
-                                            val viewChart = v as LineChart
-
-                                            when (event.action) {
-                                                MotionEvent.ACTION_DOWN -> {
-                                                    // Only start drag if we are strictly ON a point
-                                                    val h = viewChart.getHighlightByTouchPoint(event.x, event.y)
-                                                    
-                                                    // If highlight is found and distance is very close?
-                                                    // getHighlightByTouchPoint respects maxHighlightDistance automatically.
-                                                    if (h != null) {
-                                                        val set = viewChart.data.getDataSetByIndex(h.dataSetIndex)
-                                                        val e = set.getEntryForXValue(h.x, h.y)
-                                                        
-                                                        draggedEntry = e
-                                                        dragStartPos = Pair(e.x, e.y)
-                                                        
-                                                        // Disable chart panning/zooming while dragging a point
-                                                        // But let the chart handle the DOWN event internally initially?
-                                                        // No, we must CONSUME if we are dragging, otherwise chart will zoom.
-                                                        
-                                                        viewChart.isDragEnabled = false 
-                                                        return true
-                                                    }
-                                                    // If not dragging, we return false so viewChart.onTouchEvent(event) 
-                                                    // is called at the end, allowing Zoom/Pan.
-                                                }
-                                                MotionEvent.ACTION_MOVE -> {
-                                                    draggedEntry?.let { entry ->
-                                                        val trans = viewChart.getTransformer(YAxis.AxisDependency.LEFT)
-                                                        val values = trans.getValuesByTouchPoint(event.x, event.y)
-                                                        
-                                                        // Update visual entry temporarily
-                                                        // X = Voltage, Y = Frequency
-                                                        var newX = values.x.toFloat()
-                                                        var newY = values.y.toFloat()
-                                                        
-                                                        when (axisLockMode) {
-                                                            AxisLockMode.VERTICAL -> newX = dragStartPos?.first ?: newX // Lock X, allow Y
-                                                            AxisLockMode.HORIZONTAL -> newY = dragStartPos?.second ?: newY // Lock Y, allow X
-                                                            AxisLockMode.FREE -> {}
-                                                        }
-
-                                                        entry.x = newX
-                                                        entry.y = newY
-                                                        
-                                                        viewChart.notifyDataSetChanged()
-                                                        viewChart.invalidate()
-                                                        return true
-                                                    }
-                                                }
-                                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                                    draggedEntry?.let { entry ->
-                                                        // Commit changes to ViewModel
-                                                        val levelIdx = entry.data as Int
-                                                        val binIdx = bins.indexOfFirst { it.id == currentBinId }
-                                                        
-                                                        if (binIdx != -1) {
-                                                            // Calculate raw Frequency (subtract visual offset)
-                                                            val rawFreq = (entry.y - globalOffset).roundToInt()
-                                                            // Keep min 0
-                                                            val finalFreq = if (rawFreq < 0) 0 else rawFreq
-                                                            // X is Voltage
-                                                            val finalVolt = entry.x.roundToInt()
-                                                            
-                                                            // This commits to repo + history immediately
-                                                            sharedViewModel.updateBinLevel(binIdx, levelIdx, finalFreq, finalVolt)
-                                                        }
-                                                        
-                                                        draggedEntry = null
-                                                        dragStartPos = null
-                                                        viewChart.isDragEnabled = true // Restore chart panning
-                                                        return true
-                                                    }
-                                                }
-                                            }
-                                            // Fallback to default chart gestures (Zoom, Pan)
-                                            return viewChart.onTouchEvent(event)
-                                        }
-                                    })
-                                    
+                                    chart.data = LineData(dataSet)
                                     chart.invalidate()
                                 }
                             }

@@ -39,154 +39,56 @@ open class GpuRepository @Inject constructor(
 
     override fun currentDtsPath(): String? = dtsFileRepository.currentDtsPath()
 
-    private val _structuralChange = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     
     @OptIn(ExperimentalCoroutinesApi::class)
     private val historyDispatcher = Dispatchers.Default.limitedParallelism(1)
 
-    @OptIn(FlowPreview::class)
-    val bins: StateFlow<List<Bin>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("bins", lines.size)
-            gpuDomainManager.parseBins(lines)
-        }
-        .flowOn(Dispatchers.Default)
-        .stateIn(repoScope, SharingStarted.Lazily, emptyList())
+    private val _bins = MutableStateFlow<List<Bin>>(emptyList())
+    val bins: StateFlow<List<Bin>> = _bins.asStateFlow()
 
     private val _parsedTree = MutableStateFlow<DtsNode?>(null)
     override val parsedTree: StateFlow<DtsNode?> = _parsedTree.asStateFlow()
 
-    @OptIn(FlowPreview::class)
-    val opps: StateFlow<List<Opp>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("opps", lines.size)
-            gpuDomainManager.parseOpps(lines)
-        }
+    private val _opps = MutableStateFlow<List<Opp>>(emptyList())
+    val opps: StateFlow<List<Opp>> = _opps.asStateFlow()
+
+    val memoryTables: StateFlow<List<MemoryFreqTable>> = _parsedTree
+        .map { root -> if (root != null) ddrDomainManager.findMemoryTables(root) else emptyList() }
         .flowOn(Dispatchers.Default)
         .stateIn(repoScope, SharingStarted.Lazily, emptyList())
 
-    @OptIn(FlowPreview::class)
-    val memoryTables: StateFlow<List<MemoryFreqTable>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("memoryTables", lines.size)
-            val root = try {
-                DtsTreeHelper.parse(lines.joinToString("\n"))
-            } catch (_: Exception) { null }
-            if (root != null) ddrDomainManager.findMemoryTables(root) else emptyList()
-        }
+    val ufsTables: StateFlow<List<UfsFreqTable>> = _parsedTree
+        .map { root -> if (root != null) ufsDomainManager.findUfsTables(root) else emptyList() }
         .flowOn(Dispatchers.Default)
         .stateIn(repoScope, SharingStarted.Lazily, emptyList())
 
-    @OptIn(FlowPreview::class)
-    val ufsTables: StateFlow<List<UfsFreqTable>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("ufsTables", lines.size)
-            val root = try {
-                DtsTreeHelper.parse(lines.joinToString("\n"))
-            } catch (_: Exception) { null }
-            if (root != null) ufsDomainManager.findUfsTables(root) else emptyList()
-        }
+    val gmuTables: StateFlow<List<com.ireddragonicy.konabessnext.model.gmu.GmuFreqTable>> = _parsedTree
+        .map { root -> if (root != null) gmuDomainManager.findGmuTables(root) else emptyList() }
         .flowOn(Dispatchers.Default)
         .stateIn(repoScope, SharingStarted.Lazily, emptyList())
 
-    @OptIn(FlowPreview::class)
-    val gmuTables: StateFlow<List<com.ireddragonicy.konabessnext.model.gmu.GmuFreqTable>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("gmuTables", lines.size)
-            val root = try {
-                DtsTreeHelper.parse(lines.joinToString("\n"))
-            } catch (_: Exception) { null }
-            if (root != null) gmuDomainManager.findGmuTables(root) else emptyList()
-        }
+    val ispTables: StateFlow<List<com.ireddragonicy.konabessnext.model.isp.CamIspFreqTable>> = _parsedTree
+        .map { root -> if (root != null) camIspDomainManager.findIspTables(root) else emptyList() }
         .flowOn(Dispatchers.Default)
         .stateIn(repoScope, SharingStarted.Lazily, emptyList())
 
-    @OptIn(FlowPreview::class)
-    val ispTables: StateFlow<List<com.ireddragonicy.konabessnext.model.isp.CamIspFreqTable>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("ispTables", lines.size)
-            val root = try {
-                DtsTreeHelper.parse(lines.joinToString("\n"))
-            } catch (_: Exception) { null }
-            if (root != null) camIspDomainManager.findIspTables(root) else emptyList()
-        }
+    val gpuBandwidthTables: StateFlow<List<com.ireddragonicy.konabessnext.model.gpu.GpuBandwidthTable>> = _parsedTree
+        .map { root -> if (root != null) gpuDomainManager.findGpuBandwidthTables(root) else emptyList() }
         .flowOn(Dispatchers.Default)
         .stateIn(repoScope, SharingStarted.Lazily, emptyList())
 
-    @OptIn(FlowPreview::class)
-    val gpuBandwidthTables: StateFlow<List<com.ireddragonicy.konabessnext.model.gpu.GpuBandwidthTable>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("gpuBandwidthTables", lines.size)
-            val root = try {
-                DtsTreeHelper.parse(lines.joinToString("\n"))
-            } catch (_: Exception) { null }
-            if (root != null) gpuDomainManager.findGpuBandwidthTables(root) else emptyList()
-        }
-        .flowOn(Dispatchers.Default)
-        .stateIn(repoScope, SharingStarted.Lazily, emptyList())
-
-    @OptIn(FlowPreview::class)
-    val sdeLimits: StateFlow<com.ireddragonicy.konabessnext.model.display.SdeLimitModel?> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            val root = try {
-                DtsTreeHelper.parse(lines.joinToString("\n"))
-            } catch (_: Exception) { null }
+    val sdeLimits: StateFlow<com.ireddragonicy.konabessnext.model.display.SdeLimitModel?> = _parsedTree
+        .map { root ->
             if (root != null) {
-                val sdeNode = sdeDomainManager.findSdeNode(root)
-                if (sdeNode != null) {
-                    sdeDomainManager.extractSdeLimits(sdeNode)
-                } else null
+                sdeDomainManager.findSdeNode(root)?.let { sdeDomainManager.extractSdeLimits(it) }
             } else null
         }
         .flowOn(Dispatchers.Default)
         .stateIn(repoScope, SharingStarted.Lazily, null)
 
-    @OptIn(FlowPreview::class)
-    val rpmhRegulators: StateFlow<List<RpmhRegulator>> = merge(
-        _dtsLines.debounce(1000),
-        _structuralChange.map { _dtsLines.value }
-    )
-        .distinctUntilChanged()
-        .map { lines ->
-            DtsEditorDebug.logFlowTriggered("rpmhRegulators", lines.size)
-            val root = try {
-                DtsTreeHelper.parse(lines.joinToString("\n"))
-            } catch (_: Exception) { null }
-            if (root != null) rpmhDomainManager.findRegulators(root) else emptyList()
-        }
+    val rpmhRegulators: StateFlow<List<RpmhRegulator>> = _parsedTree
+        .map { root -> if (root != null) rpmhDomainManager.findRegulators(root) else emptyList() }
         .flowOn(Dispatchers.Default)
         .stateIn(repoScope, SharingStarted.Lazily, emptyList())
 
@@ -199,6 +101,7 @@ open class GpuRepository @Inject constructor(
     
     private var initialContentHash: Int = 0
     private var treeParseJob: Job? = null
+    private var fastParseJob: Job? = null
 
     private val gpuModelLineRegex = Regex("""^\s*qcom,gpu-model\s*=\s*"(.*?)"\s*;.*$""")
     private val chipIdLineRegex = Regex("""^\s*qcom,chipid\s*=\s*(.+?)\s*;.*$""")
@@ -207,14 +110,43 @@ open class GpuRepository @Inject constructor(
         try {
             val lines = dtsFileRepository.loadDtsLines()
             historyManager.clear()
+            fastParseJob?.cancel()
+            treeParseJob?.cancel()
+            _parsedTree.value = null
             _dtsLines.value = lines
-            _structuralChange.tryEmit(Unit)
-            
-            val fullText = lines.joinToString("\n")
-            try { _parsedTree.value = DtsTreeHelper.parse(fullText) } catch (e: Exception) { e.printStackTrace() }
-            
+
+            val (parsedBins, parsedOpps) = withContext(Dispatchers.Default) {
+                coroutineScope {
+                    val b = async { gpuDomainManager.parseBins(lines) }
+                    val o = async { gpuDomainManager.parseOpps(lines) }
+                    b.await() to o.await()
+                }
+            }
+            _bins.value = parsedBins
+            _opps.value = parsedOpps
+
             initialContentHash = lines.hashCode()
             _isDirty.value = false
+
+            // Parse full 664 KB AST asynchronously so secondary cards populate without blocking Dashboard
+            treeParseJob = repoScope.launch(Dispatchers.Default) {
+                try {
+                    val fullText = lines.joinToString("\n")
+                    val checkCancelled = { ensureActive() }
+                    val tokens = com.ireddragonicy.konabessnext.utils.DtsLexer(fullText).tokenize(
+                        com.ireddragonicy.konabessnext.utils.DtsLexer.LexOptions(checkCancelled = checkCancelled)
+                    )
+                    val tree = com.ireddragonicy.konabessnext.utils.DtsParser(tokens).parse(
+                        com.ireddragonicy.konabessnext.utils.DtsParser.ParseOptions(checkCancelled = checkCancelled)
+                    )
+                    _parsedTree.value = tree
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+
             DomainResult.Success(Unit)
         } catch (e: Exception) {
             DomainResult.Failure(AppError.UnknownError(e.localizedMessage ?: "Unknown error", e))
@@ -239,6 +171,16 @@ open class GpuRepository @Inject constructor(
         addToHistory: Boolean,
         reparseTree: Boolean
     ) {
+        updateContentInternal(newLines, description, addToHistory, reparseTree, reparseBins = true)
+    }
+
+    private fun updateContentInternal(
+        newLines: List<String>,
+        description: String,
+        addToHistory: Boolean,
+        reparseTree: Boolean,
+        reparseBins: Boolean
+    ) {
         val oldLines = _dtsLines.value
         if (oldLines === newLines) return
         
@@ -252,6 +194,15 @@ open class GpuRepository @Inject constructor(
         
         _dtsLines.value = newLines
         _isDirty.value = (newLines.hashCode() != initialContentHash)
+
+        if (reparseBins) {
+            fastParseJob?.cancel()
+            fastParseJob = repoScope.launch(Dispatchers.Default) {
+                if (addToHistory) delay(1000L)
+                _bins.value = gpuDomainManager.parseBins(newLines)
+                _opps.value = gpuDomainManager.parseOpps(newLines)
+            }
+        }
 
         if (!reparseTree) {
             treeParseJob?.cancel()
@@ -278,7 +229,7 @@ open class GpuRepository @Inject constructor(
         }
     }
 
-    private fun getTreeCopy(): DtsNode? {
+    private suspend fun getTreeCopy(): DtsNode? {
         return ensureParsedTree()?.deepCopy()
     }
 
@@ -407,12 +358,16 @@ open class GpuRepository @Inject constructor(
         }
     }
 
-    private fun ensureParsedTree(): DtsNode? {
+    private suspend fun ensureParsedTree(): DtsNode? {
+        _parsedTree.value?.let { return it }
+        treeParseJob?.join()
         _parsedTree.value?.let { return it }
         val currentLines = _dtsLines.value
         if (currentLines.isEmpty()) return null
 
-        val parsedRoot = DtsTreeHelper.parse(currentLines.joinToString("\n"))
+        val parsedRoot = withContext(Dispatchers.Default) {
+            DtsTreeHelper.parse(currentLines.joinToString("\n"))
+        }
         _parsedTree.value = parsedRoot
         return parsedRoot
     }
@@ -421,13 +376,16 @@ open class GpuRepository @Inject constructor(
         repoScope.launch(Dispatchers.Default) {
             val newText = DtsTreeHelper.generate(mutatedRoot)
             val newLines = newText.split("\n")
+            val newBins = gpuDomainManager.parseBins(newLines)
+            val newOpps = gpuDomainManager.parseOpps(newLines)
             
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 if (newLines != _dtsLines.value) {
-                    updateContent(newLines, description, addToHistory = true, reparseTree = false)
+                    updateContentInternal(newLines, description, addToHistory = true, reparseTree = false, reparseBins = false)
                 }
                 _parsedTree.value = mutatedRoot
-                _structuralChange.tryEmit(Unit)
+                _bins.value = newBins
+                _opps.value = newOpps
             }
         }
     }
@@ -614,7 +572,13 @@ open class GpuRepository @Inject constructor(
         }
     }
 
-    data class ParameterUpdate(val binIndex: Int, val levelIndex: Int, val paramKey: String, val newValue: String)
+    data class ParameterUpdate(
+        val binIndex: Int,
+        val levelIndex: Int,
+        val paramKey: String,
+        val newValue: String,
+        val onlyIfExists: Boolean = false
+    )
 
     fun batchUpdateParameters(updates: List<ParameterUpdate>, description: String = "Batch Update") {
         repoScope.launch {
@@ -626,6 +590,9 @@ open class GpuRepository @Inject constructor(
                 if (binNode != null) {
                     val levelNode = gpuDomainManager.findLevelNode(binNode, update.levelIndex)
                     if (levelNode != null) {
+                        if (update.onlyIfExists && levelNode.getProperty(update.paramKey) == null) {
+                            return@forEach
+                        }
                         setPropertyPreservingFormat(levelNode, update.paramKey, update.newValue)
                         anyChanged = true
                     }
@@ -725,15 +692,23 @@ open class GpuRepository @Inject constructor(
         val fastName = extractGpuModelNameFast(_dtsLines.value)
         if (fastName.isNotEmpty()) return fastName
 
-        val root = ensureParsedTree() ?: return ""
+        val root = _parsedTree.value ?: run {
+            val lines = _dtsLines.value
+            if (lines.isEmpty()) return ""
+            DtsTreeHelper.parse(lines.joinToString("\n")).also { _parsedTree.value = it }
+        }
         val modelNode = gpuDomainManager.findNodeContainingProperty(root, "qcom,gpu-model")
         val model = modelNode?.getProperty("qcom,gpu-model")?.originalValue?.trim()
         if (!model.isNullOrEmpty()) return model.removeSurrounding("\"")
 
         val chipIdNode = gpuDomainManager.findNodeContainingProperty(root, "qcom,chipid")
-        val chipIdRaw = chipIdNode?.getProperty("qcom,chipid")?.originalValue ?: return ""
-        val chipId = parseSingleCellLong(chipIdRaw) ?: return ""
-        return mapChipIdToGpuName(chipId)
+        val chipIdRaw = chipIdNode?.getProperty("qcom,chipid")?.originalValue ?: ""
+        val chipId = parseSingleCellLong(chipIdRaw)
+        if (chipId != null) return mapChipIdToGpuName(chipId)
+
+        val kgslNode = gpuDomainManager.findNodeByNameOrCompatible(root, "qcom,kgsl-3d0")
+        val compat = kgslNode?.getProperty("compatible")?.originalValue ?: ""
+        return inferGpuNameFromCompatible(compat) ?: ""
     }
 
     fun extractGpuModelNameFast(lines: List<String>): String {
@@ -757,7 +732,20 @@ open class GpuRepository @Inject constructor(
             val chipId = parseSingleCellLong(matched.groupValues[1]) ?: continue
             return mapChipIdToGpuName(chipId)
         }
+
+        for (line in lines) {
+            if (!line.contains("qcom,adreno-gpu-gen8-")) continue
+            inferGpuNameFromCompatible(line)?.let { return it }
+        }
         return ""
+    }
+
+    private fun inferGpuNameFromCompatible(compatible: String): String? {
+        return when {
+            compatible.contains("qcom,adreno-gpu-gen8-9-0") -> "Adreno 829"
+            compatible.contains("qcom,adreno-gpu-gen8-2-0") -> "Adreno 840"
+            else -> null
+        }
     }
     
     private fun mapChipIdToGpuName(chipid: Long): String {
@@ -775,13 +763,14 @@ open class GpuRepository @Inject constructor(
         val patched = replaceGpuModelInRawLines(currentLines, normalized)
         if (patched != null) {
             updateContent(patched, "Renamed GPU to ${normalized.replace("\\\"", "\"")}", true, true)
-            _structuralChange.tryEmit(Unit)
             return
         }
 
         repoScope.launch {
             val root = getTreeCopy() ?: return@launch
-            val modelNode = gpuDomainManager.findNodeContainingProperty(root, "qcom,gpu-model") ?: return@launch
+            val modelNode = gpuDomainManager.findNodeContainingProperty(root, "qcom,gpu-model")
+                ?: gpuDomainManager.findNodeByNameOrCompatible(root, "qcom,kgsl-3d0")
+                ?: return@launch
             modelNode.setProperty("qcom,gpu-model", "\"$normalized\"")
             commitTreeChanges("Renamed GPU to ${normalized.replace("\\\"", "\"")}", root)
         }
@@ -893,7 +882,21 @@ open class GpuRepository @Inject constructor(
 
     private fun setPropertyPreservingFormat(node: DtsNode, propertyName: String, newValue: String) {
         val existingProp = node.getProperty(propertyName)
-        if (existingProp == null) { node.setProperty(propertyName, newValue); return }
+        if (existingProp == null) {
+            val trimmed = newValue.trim()
+            val formatted = if (!trimmed.startsWith("<") && !trimmed.startsWith("\"") && !trimmed.startsWith("[")) {
+                val numeric = if (trimmed.startsWith("0x", ignoreCase = true)) {
+                    trimmed.substring(2).toLongOrNull(16)
+                } else {
+                    trimmed.toLongOrNull()
+                }
+                if (numeric != null) "<0x${numeric.toString(16)}>" else newValue
+            } else {
+                newValue
+            }
+            node.setProperty(propertyName, formatted)
+            return
+        }
 
         if (existingProp.isHexArray) { existingProp.updateFromDisplayValue(newValue); return }
 

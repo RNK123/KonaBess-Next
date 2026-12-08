@@ -3,6 +3,10 @@ package com.ireddragonicy.konabessnext.ui.compose.gpu
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -49,18 +53,20 @@ fun GpuStabilityChart(
     val freqLineColor = primaryColor.toArgb()
     val tempLineColor = accentColor.toArgb()
 
-    val onSurfaceArgb = onSurfaceColor.toArgb()
-    val surfaceArgb = surfaceColor.toArgb()
-    val gridArgb = gridColor.copy(alpha = 0.18f).toArgb()
+    val onSurfaceMutedArgb = onSurfaceColor.copy(alpha = 0.65f).toArgb()
+    val gridArgb = gridColor.copy(alpha = 0.16f).toArgb()
 
     // When the caller pins a candidate min/max (pinning mode) we use that as
     // the axis range. When both are null (freerun mode) we derive the range
     // from the samples themselves, with a small padding so the curve never
     // sits on the chart edge.
-    val (axisMinMhz, axisMaxMhz) = computeFreqAxisRange(samples, minFreqHz, maxFreqHz)
+    val axisRange = computeFreqAxisRange(samples, minFreqHz, maxFreqHz)
+    val (axisMinMhz, axisMaxMhz) = axisRange
+    var lastSamples by remember { mutableStateOf<List<GpuSample>?>(null) }
+    var lastAxisRange by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     AndroidView(
-        modifier = modifier.fillMaxWidth().height(180.dp),
+        modifier = modifier.fillMaxWidth().height(190.dp),
         factory = { ctx ->
             LineChart(ctx).apply {
                 description.isEnabled = false
@@ -69,57 +75,74 @@ fun GpuStabilityChart(
                 setNoDataText("")
                 isDragEnabled = true
                 setScaleEnabled(false)
-                legend.apply {
-                    verticalAlignment = Legend.LegendVerticalAlignment.TOP
-                    horizontalAlignment = Legend.LegendHorizontalAlignment.RIGHT
-                    orientation = Legend.LegendOrientation.HORIZONTAL
-                    textColor = onSurfaceArgb
-                    textSize = 11f
-                    form = Legend.LegendForm.LINE
-                    formLineWidth = 2.5f
-                }
+                legend.isEnabled = false
                 xAxis.apply {
                     position = XAxis.XAxisPosition.BOTTOM
+                    setDrawAxisLine(false)
                     setDrawGridLines(false)
-                    textColor = onSurfaceArgb
+                    textColor = onSurfaceMutedArgb
                     granularity = 1f
-                    textSize = 9f
+                    textSize = 10f
+                    valueFormatter = object : ValueFormatter() {
+                        override fun getFormattedValue(value: Float): String = secondsAxisFmt(value.toInt())
+                    }
                 }
                 axisLeft.apply {
+                    setDrawAxisLine(false)
+                    enableGridDashedLine(8f, 8f, 0f)
                     textColor = freqLineColor
                     setGridColor(gridArgb)
+                    setLabelCount(4, false)
                     axisMinimum = axisMinMhz
                     axisMaximum = axisMaxMhz
-                    textSize = 9f
+                    textSize = 10f
                     valueFormatter = object : ValueFormatter() {
                         override fun getFormattedValue(value: Float): String = freqAxisFmt(value.toInt())
                     }
                 }
                 axisRight.apply {
+                    setDrawAxisLine(false)
+                    setDrawGridLines(false)
+                    setLabelCount(4, false)
                     textColor = tempLineColor
                     // Temp shares the right axis with a fixed 0..100 °C range.
                     axisMinimum = 0f
                     axisMaximum = 100f
-                    textSize = 9f
-                    setDrawGridLines(false)
+                    textSize = 10f
+                    valueFormatter = object : ValueFormatter() {
+                        override fun getFormattedValue(value: Float): String = "${value.toInt()}°C"
+                    }
                 }
-                setBackgroundColor(surfaceArgb)
-                setExtraOffsets(8f, 8f, 8f, 12f)
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                setExtraOffsets(4f, 6f, 4f, 6f)
             }
         },
         update = { chart ->
-            val data = buildLineData(
-                samples = samples,
-                freqColor = freqLineColor,
-                tempColor = tempLineColor,
-                freqLegend = freqLegend,
-                tempLegend = tempLegend,
-                secondsAxisFmt = secondsAxisFmt,
-            )
-            chart.data = data
-            chart.notifyDataSetChanged()
-            chart.invalidate()
-            chart.fitScreen()
+            var needsInvalidate = false
+            if (lastAxisRange != axisRange) {
+                lastAxisRange = axisRange
+                chart.axisLeft.axisMinimum = axisMinMhz
+                chart.axisLeft.axisMaximum = axisMaxMhz
+                needsInvalidate = true
+            }
+            if (samples !== lastSamples) {
+                lastSamples = samples
+                val data = buildLineData(
+                    samples = samples,
+                    freqColor = freqLineColor,
+                    tempColor = tempLineColor,
+                    freqLegend = freqLegend,
+                    tempLegend = tempLegend,
+                    secondsAxisFmt = secondsAxisFmt,
+                )
+                chart.data = data
+                chart.notifyDataSetChanged()
+                chart.fitScreen()
+                needsInvalidate = true
+            }
+            if (needsInvalidate) {
+                chart.invalidate()
+            }
         },
     )
 }
@@ -183,8 +206,11 @@ private fun buildLineData(
     val freqSet = LineDataSet(freqEntries, freqLegend).apply {
         color = freqColor
         setCircleColor(freqColor)
-        lineWidth = 2.5f
-        circleRadius = 3f
+        mode = LineDataSet.Mode.HORIZONTAL_BEZIER
+        lineWidth = 2.2f
+        setDrawFilled(true)
+        fillColor = freqColor
+        fillAlpha = 35
         setDrawValues(false)
         valueTextColor = freqColor
         axisDependency = YAxis.AxisDependency.LEFT
@@ -193,8 +219,11 @@ private fun buildLineData(
     val tempSet = LineDataSet(tempEntries, tempLegend).apply {
         color = tempColor
         setCircleColor(tempColor)
-        lineWidth = 2.5f
-        circleRadius = 3f
+        mode = LineDataSet.Mode.HORIZONTAL_BEZIER
+        lineWidth = 2.2f
+        setDrawFilled(true)
+        fillColor = tempColor
+        fillAlpha = 25
         setDrawValues(false)
         setDrawCircles(false)
         axisDependency = YAxis.AxisDependency.RIGHT

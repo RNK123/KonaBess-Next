@@ -114,6 +114,7 @@ fun DtsEditor(
 
     class SyncState {
         var lastPushedContent: String = ""
+        var lastColorScheme: ColorScheme? = null
     }
     val syncState = remember { SyncState() }
     
@@ -137,6 +138,7 @@ fun DtsEditor(
 
                 // Apply M3 theme
                 colorScheme.applyToEditor(this)
+                syncState.lastColorScheme = colorScheme
 
                 // Editor appearance
                 typefaceText = Typeface.MONOSPACE
@@ -221,7 +223,10 @@ fun DtsEditor(
         },
         update = { editor ->
             // Update theme on recomposition (handles dark/light mode changes)
-            colorScheme.applyToEditor(editor)
+            if (colorScheme != syncState.lastColorScheme) {
+                colorScheme.applyToEditor(editor)
+                syncState.lastColorScheme = colorScheme
+            }
 
             // Sync word wrap setting
             if (editor.isWordwrap != soraEditorState.isWordWrapEnabled) {
@@ -233,8 +238,8 @@ fun DtsEditor(
                 syncState.lastPushedContent = content
                 
                 // Only actually replace the editor buffer if it differs
-                if (content != editor.text.toString()) {
-                    val oldText = editor.text.toString()
+                val oldText = editor.text.toString()
+                if (content != oldText) {
                     val oldLine = editor.cursor.leftLine
                     val oldCol = editor.cursor.leftColumn
                     // IMPORTANT: Use Sora's internal scroll API, NOT View.scrollX/scrollY.

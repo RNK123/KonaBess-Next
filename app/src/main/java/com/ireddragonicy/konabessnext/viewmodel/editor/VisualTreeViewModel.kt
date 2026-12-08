@@ -13,10 +13,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import javax.inject.Inject
 import com.ireddragonicy.konabessnext.model.dts.TreeItem
@@ -44,6 +47,11 @@ class VisualTreeViewModel @Inject constructor(
 
     // --- Partition-aware provider switching ---
     private val _activePartition = MutableStateFlow(TargetPartition.VENDOR_BOOT)
+    private val _isActive = MutableStateFlow(false)
+
+    fun activate() {
+        _isActive.value = true
+    }
 
     private val activeProvider: DtsDataProvider
         get() = if (_activePartition.value == TargetPartition.DTBO) dtboRepository else gpuRepository
@@ -78,7 +86,12 @@ class VisualTreeViewModel @Inject constructor(
             }
             tree
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    suspend fun getDtsContentForCopy(): String = withContext(Dispatchers.Default) {
+        activeProvider.dtsLines.value.joinToString("\n")
+    }
 
     // --- DTS Content (for copy-all in tree view) ---
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -97,8 +110,9 @@ class VisualTreeViewModel @Inject constructor(
     val flattenedTreeState: StateFlow<List<TreeItem>> = _flattenedTreeState.asStateFlow()
 
     init {
-        // Automatically re-flatten when the AST or active partition changes
+        // Automatically re-flatten only after Visual Tree mode is activated
         viewModelScope.launch(Dispatchers.Default) {
+            _isActive.first { it }
             parsedTree.collect { root ->
                 if (root != null) {
                     _flattenedTreeState.value = flattenTree(root)
@@ -122,7 +136,9 @@ class VisualTreeViewModel @Inject constructor(
         } else {
             emptyList()
         }
-    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // --- Expansion State ---
     private val _expandedNodePaths = MutableStateFlow<Set<String>>(setOf("root"))
@@ -135,12 +151,11 @@ class VisualTreeViewModel @Inject constructor(
         if (expanded) set.add(path) else set.remove(path)
         _expandedNodePaths.value = set
 
-        // Update the transient DtsNode object if it exists to reflect UI state immediately
+        // Update the transient DtsNode object and re-flatten on background thread
         val root = parsedTree.value
         if (root != null) {
-            findNode(root, path)?.isExpanded = expanded
-            // Re-flatten on background thread immediately
             viewModelScope.launch(Dispatchers.Default) {
+                findNode(root, path)?.isExpanded = expanded
                 _flattenedTreeState.value = flattenTree(root)
             }
         }

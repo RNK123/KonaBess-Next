@@ -22,6 +22,10 @@ fun UnifiedDtsEditorScreen(
 
     val soraEditorState = rememberSoraEditorState()
 
+    LaunchedEffect(Unit) {
+        textViewModel.enableLinting()
+    }
+
     Column {
         SearchAndToolsBar(
             query = soraEditorState.searchQuery,

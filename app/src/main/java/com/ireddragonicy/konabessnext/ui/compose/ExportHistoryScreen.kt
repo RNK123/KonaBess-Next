@@ -9,10 +9,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -70,13 +72,15 @@ fun ExportHistoryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .statusBarsPadding()
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                FilledTonalIconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
                     Icon(
-                        painter = androidx.compose.ui.res.painterResource(com.ireddragonicy.konabessnext.R.drawable.ic_arrow_back),
-                        contentDescription = stringResource(R.string.back)
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.back),
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Text(
@@ -98,13 +102,19 @@ fun ExportHistoryScreen(
                     )
                 }
             } else {
+                val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault()) }
+                val reversedHistory = remember(history) { history.reversed() }
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    items(history.reversed()) { item ->
+                    items(reversedHistory, key = { "${it.timestamp}:${it.filePath}" }) { item ->
                         HistoryItemCardModern(
                             item = item,
+                            dateFormat = dateFormat,
                             onApply = { viewModel.applyHistoryItem(context, item) },
                             onShare = { viewModel.shareHistoryItem(context, item) },
                             onEdit = { showEditDialog = item },
@@ -177,6 +187,7 @@ fun ExportHistoryScreen(
 @Composable
 fun HistoryItemCardModern(
     item: ExportHistoryItem,
+    dateFormat: SimpleDateFormat,
     onApply: () -> Unit,
     onShare: () -> Unit,
     onEdit: () -> Unit,
@@ -213,14 +224,16 @@ fun HistoryItemCardModern(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.description,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault()).format(Date(item.timestamp)),
+                        text = dateFormat.format(Date(item.timestamp)),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -242,7 +255,7 @@ fun HistoryItemCardModern(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        painter = androidx.compose.ui.res.painterResource(com.ireddragonicy.konabessnext.R.drawable.ic_folder), // Fallback to painter if Icon not found
+                        imageVector = Icons.Rounded.FolderOpen,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.primary

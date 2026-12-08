@@ -51,20 +51,6 @@ fun ImportExportScreenWrapper(
         uri?.let { importExportViewModel.importConfigFromUri(context, it) }
     }
 
-    // Export Config
-    val exportConfigLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        uri?.let { importExportViewModel.exportConfigToUri(context, it, "Exported Config") }
-    }
-
-    // Export Raw DTS — single file (legacy, kept for reference but now uses new flow)
-    val exportRawDtsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        uri?.let { importExportViewModel.exportRawDtsToUri(context, it) }
-    }
-
     // ── New: Export single DTS file via CreateDocument ──
     var pendingDtsExport by remember { mutableStateOf<DtsFileInfo?>(null) }
     
@@ -109,9 +95,6 @@ fun ImportExportScreenWrapper(
         }
     }
 
-    // Batch Progress Dialog
-    val batchProgress by importExportViewModel.batchProgress.collectAsState()
-    
     // State for Export Description
     var pendingExportDesc by remember { mutableStateOf("Exported Config") }
     
@@ -160,11 +143,19 @@ fun ImportExportScreenWrapper(
     }
 
     // ── Retrieve DTS files list & device info for the export sheet ──
-    val dtsFiles = remember(isPrepared) {
-        if (isPrepared) importExportViewModel.getAllDtsFiles() else emptyList()
+    val dtsFiles by produceState<List<DtsFileInfo>>(initialValue = emptyList(), key1 = isPrepared) {
+        value = if (isPrepared) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                importExportViewModel.getAllDtsFiles()
+            }
+        } else {
+            emptyList()
+        }
     }
     val deviceModel = remember { deviceViewModel.getDeviceModel() }
     val deviceBrand = remember { deviceViewModel.getDeviceBrand() }
+
+    val lastExportedResult by importExportViewModel.lastExportedContent.collectAsState(initial = null)
 
     ImportExportScreen(
         isPrepared = isPrepared,
@@ -185,7 +176,6 @@ fun ImportExportScreenWrapper(
                  }
              }
         },
-        onExportRawDts = { /* Now handled by the sheet mechanism inside ImportExportScreen */ },
         onExportSingleDts = { dtsInfo: DtsFileInfo -> launchExportSingleDts(dtsInfo) },
         onExportAllDts = {
             exportAllDtsFolderLauncher.launch(null)
@@ -201,23 +191,21 @@ fun ImportExportScreenWrapper(
             val file = java.io.File(path)
             if (file.exists()) {
                 try {
-                    val builder = android.os.StrictMode.VmPolicy.Builder()
-                    android.os.StrictMode.setVmPolicy(builder.build())
-                    
-                    val uri = android.net.Uri.fromFile(file)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file
+                    )
                     val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "text/plain")
-                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     context.startActivity(android.content.Intent.createChooser(intent, "Open with"))
-                } catch (e: Exception) {
-                    // Replace Toast
+                } catch (_: Exception) {
                 }
-            } else {
-                 // Replace Toast
             }
         },
-        lastExportedResult = importExportViewModel.lastExportedContent.collectAsState(initial = null).value,
+        lastExportedResult = lastExportedResult,
         importPreview = importPreview,
         onConfirmImport = { importExportViewModel.confirmImport() },
         onCancelImport = { importExportViewModel.cancelImport() }

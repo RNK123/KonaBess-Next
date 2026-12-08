@@ -1,5 +1,6 @@
 package com.ireddragonicy.konabessnext.ui.compose
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -7,15 +8,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -112,26 +121,52 @@ fun GpuParamEditor(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.edit_level)) },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
-                    actionIconContentColor = MaterialTheme.colorScheme.onBackground
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
-                    }
-                },
-                actions = {
-                    TextButton(onClick = onDeleteLevel) {
+            Column {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = stringResource(R.string.edit_level),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    },
+                    windowInsets = WindowInsets(0),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                        actionIconContentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    navigationIcon = {
+                        FilledTonalIconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.back),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = onDeleteLevel) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                        }
                     }
-                }
-            )
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            }
         }
     ) { paddingValues ->
         // Separate "header" params (bus-min, bus-max, bus-freq) from the rest
@@ -179,12 +214,13 @@ fun GpuParamEditor(
             // Remaining params in scrollable list
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Show OPP voltage editor if available and no built-in voltage property exists
                 val hasBuiltInVoltage = params.any { it.rawName == "qcom,level" || it.rawName == "qcom,cx-level" }
                 if (!hasBuiltInVoltage && oppVoltage != null && oppVoltage > 0) {
-                    item {
+                    item(key = "opp_voltage") {
                         OppVoltageEditableCard(
                             oppVoltage = oppVoltage,
                             levelStrings = levelStrings,
@@ -196,7 +232,7 @@ fun GpuParamEditor(
                     }
                 }
                 
-                itemsIndexed(otherParams) { _, item ->
+                itemsIndexed(otherParams, key = { _, item -> "${item.rawName}:${item.index}" }) { _, item ->
                     ParamCard(
                         item = item,
                         onClick = { editingParam = item }
@@ -678,38 +714,46 @@ fun ParamCard(
     onClick: () -> Unit
 ) {
     // Determined icon and color based on property type
-    val (iconPainter, iconTint) = when {
+    val (iconVector, iconTint) = when {
         item.rawName.contains("gpu-freq") ->  
-            painterResource(R.drawable.ic_frequency) to androidx.compose.ui.graphics.Color(0xFF2196F3) // Blue
+            Icons.Rounded.Speed to androidx.compose.ui.graphics.Color(0xFF2196F3) // Blue
         item.rawName.contains("level") -> // Voltage Level
-            painterResource(R.drawable.ic_voltage) to androidx.compose.ui.graphics.Color(0xFFE91E63) // Pink
+            Icons.Rounded.Bolt to androidx.compose.ui.graphics.Color(0xFFE91E63) // Pink
         else -> 
-            painterResource(R.drawable.ic_edit) to MaterialTheme.colorScheme.primary
+            Icons.Rounded.Edit to MaterialTheme.colorScheme.primary
     }
 
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface
         ),
-        shape = MaterialTheme.shapes.medium
+        shape = RoundedCornerShape(18.dp)
     ) {
         Row(
             modifier = Modifier
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                painter = iconPainter,
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = iconTint
-            )
-            Spacer(Modifier.width(16.dp))
-            Column {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = iconTint.copy(alpha = 0.14f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = iconVector,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = iconTint
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.bodySmall,
@@ -729,6 +773,11 @@ fun ParamCard(
                     )
                 }
             }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -742,22 +791,23 @@ fun HeaderParamBox(
     // Choose icon based on param type
     val (icon, color) = when {
         item.rawName.contains("bus-min") -> 
-            painterResource(R.drawable.ic_arrow_downward) to androidx.compose.ui.graphics.Color(0xFF009688) // Teal
+            Icons.Rounded.ArrowDownward to androidx.compose.ui.graphics.Color(0xFF009688) // Teal
         item.rawName.contains("bus-max") -> 
-            painterResource(R.drawable.ic_arrow_upward) to androidx.compose.ui.graphics.Color(0xFF9C27B0) // Purple
+            Icons.Rounded.ArrowUpward to androidx.compose.ui.graphics.Color(0xFF9C27B0) // Purple
         item.rawName.contains("bus-freq") -> 
-            painterResource(R.drawable.ic_bus_freq) to androidx.compose.ui.graphics.Color(0xFF2196F3) // Blue
+            Icons.Rounded.Memory to androidx.compose.ui.graphics.Color(0xFF2196F3) // Blue
         else -> 
-            painterResource(R.drawable.ic_edit) to MaterialTheme.colorScheme.primary
+            Icons.Rounded.Edit to MaterialTheme.colorScheme.primary
     }
     
     Card(
         onClick = onClick,
-        modifier = modifier.height(90.dp),
+        modifier = modifier.height(96.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer
         ),
-        shape = MaterialTheme.shapes.extraLarge
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(20.dp)
     ) {
         Column(
             modifier = Modifier
@@ -766,12 +816,20 @@ fun HeaderParamBox(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(
-                painter = icon,
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = color
-            )
+            Surface(
+                modifier = Modifier.size(32.dp),
+                shape = CircleShape,
+                color = color.copy(alpha = 0.14f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = color
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Text(
                 text = item.displayValue,
@@ -818,21 +876,29 @@ fun OppVoltageEditableCard(
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
         ),
-        shape = MaterialTheme.shapes.medium
+        shape = RoundedCornerShape(18.dp)
     ) {
         Row(
             modifier = Modifier
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_voltage),
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = androidx.compose.ui.graphics.Color(0xFFE91E63) // Pink
-            )
-            Spacer(Modifier.width(16.dp))
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = androidx.compose.ui.graphics.Color(0xFFE91E63).copy(alpha = 0.14f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = androidx.compose.ui.graphics.Color(0xFFE91E63)
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.voltage_opp_table),

@@ -7,11 +7,22 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -19,8 +30,9 @@ import androidx.compose.ui.unit.dp
 import com.ireddragonicy.konabessnext.R
 import com.ireddragonicy.konabessnext.viewmodel.DtsFileInfo
 
+@Immutable
 data class ActionItem(
-    val iconRes: Int,
+    val icon: ImageVector,
     val title: String,
     val description: String,
     val enabled: Boolean = true
@@ -30,10 +42,12 @@ enum class BottomSheetType {
     NONE, EXPORT_FILE, IMPORT_CLIPBOARD, EXPORT_CLIPBOARD, EXPORT_RESULT
 }
 
-sealed class ImportExportListItem {
-    data class Header(val title: String) : ImportExportListItem()
-    data class Action(val item: ActionItem, val index: Int) : ImportExportListItem()
-}
+@Immutable
+data class ImportExportSection(
+    val id: String,
+    val title: String,
+    val actions: List<Pair<ActionItem, Int>>
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,7 +58,6 @@ fun ImportExportScreen(
     onExportToFile: (String) -> Unit,
     onImportFromClipboard: (String) -> Unit,
     onExportToClipboard: (String) -> Unit,
-    onExportRawDts: () -> Unit,
     onExportSingleDts: (DtsFileInfo) -> Unit,
     onExportAllDts: () -> Unit,
     onExportAllDtsAsZip: () -> Unit,
@@ -114,7 +127,7 @@ fun ImportExportScreen(
                         modifier = Modifier.heightIn(max = 300.dp), // Increased height for expansion
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(importPreview.bins) { bin ->
+                        items(importPreview.bins, key = { it.binId }) { bin ->
                             val isExpanded = expandedStates[bin.binId] ?: false
                             
                             OutlinedCard(
@@ -325,29 +338,42 @@ fun ImportExportScreen(
         }
     }
 
-    // Build grouped list items
-    val listItems = remember(isPrepared) {
-        buildList {
-            // History section
-            add(ImportExportListItem.Header(context.getString(R.string.section_history)))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_history, context.getString(R.string.export_history), context.getString(R.string.export_history_desc), true), 0))
-
-            // File Operations section
-            add(ImportExportListItem.Header(context.getString(R.string.section_file_operations)))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_import_modern, context.getString(R.string.import_from_file), context.getString(R.string.import_from_file_desc), isPrepared), 1))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_save, context.getString(R.string.export_to_file), context.getString(R.string.export_to_file_desc), isPrepared), 2))
-
-            // Clipboard section
-            add(ImportExportListItem.Header(context.getString(R.string.section_clipboard)))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_clipboard_import, context.getString(R.string.import_from_clipboard), context.getString(R.string.import_from_clipboard_desc), isPrepared), 3))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_clipboard_export, context.getString(R.string.export_to_clipboard), context.getString(R.string.export_to_clipboard_desc), isPrepared), 4))
-
-            // Advanced section
-            add(ImportExportListItem.Header(context.getString(R.string.section_advanced)))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_code, context.getString(R.string.export_raw_dts), context.getString(R.string.export_raw_dts_desc), isPrepared), 5))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_backup, context.getString(R.string.backup_boot_image), context.getString(R.string.backup_boot_image_desc), isPrepared), 6))
-            add(ImportExportListItem.Action(ActionItem(R.drawable.ic_code, context.getString(R.string.batch_dtb_to_dts), context.getString(R.string.batch_dtb_to_dts_desc), true), 7))
-        }
+    // Build grouped sections
+    val sections = remember(isPrepared) {
+        listOf(
+            ImportExportSection(
+                id = "history",
+                title = context.getString(R.string.section_history),
+                actions = listOf(
+                    ActionItem(Icons.Rounded.History, context.getString(R.string.export_history), context.getString(R.string.export_history_desc), true) to 0
+                )
+            ),
+            ImportExportSection(
+                id = "file_ops",
+                title = context.getString(R.string.section_file_operations),
+                actions = listOf(
+                    ActionItem(Icons.Rounded.FileOpen, context.getString(R.string.import_from_file), context.getString(R.string.import_from_file_desc), isPrepared) to 1,
+                    ActionItem(Icons.Rounded.Save, context.getString(R.string.export_to_file), context.getString(R.string.export_to_file_desc), isPrepared) to 2
+                )
+            ),
+            ImportExportSection(
+                id = "clipboard",
+                title = context.getString(R.string.section_clipboard),
+                actions = listOf(
+                    ActionItem(Icons.Rounded.ContentPaste, context.getString(R.string.import_from_clipboard), context.getString(R.string.import_from_clipboard_desc), isPrepared) to 3,
+                    ActionItem(Icons.Rounded.ContentCopy, context.getString(R.string.export_to_clipboard), context.getString(R.string.export_to_clipboard_desc), isPrepared) to 4
+                )
+            ),
+            ImportExportSection(
+                id = "advanced",
+                title = context.getString(R.string.section_advanced),
+                actions = listOf(
+                    ActionItem(Icons.Rounded.Code, context.getString(R.string.export_raw_dts), context.getString(R.string.export_raw_dts_desc), isPrepared) to 5,
+                    ActionItem(Icons.Rounded.Backup, context.getString(R.string.backup_boot_image), context.getString(R.string.backup_boot_image_desc), isPrepared) to 6,
+                    ActionItem(Icons.Rounded.Transform, context.getString(R.string.batch_dtb_to_dts), context.getString(R.string.batch_dtb_to_dts_desc), true) to 7
+                )
+            )
+        )
     }
 
     if (showSheet) {
@@ -556,51 +582,72 @@ fun ImportExportScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(vertical = 8.dp)
+            contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp)
         ) {
-            items(listItems) { listItem ->
-                when (listItem) {
-                    is ImportExportListItem.Header -> {
-                        SectionHeader(title = listItem.title)
-                    }
-                    is ImportExportListItem.Action -> {
-                        ActionListItem(
-                            icon = painterResource(listItem.item.iconRes),
-                            title = listItem.item.title,
-                            description = listItem.item.description,
-                            enabled = listItem.item.enabled,
-                            onClick = {
-                                when (listItem.index) {
-                                    0 -> onExportHistory()
-                                    1 -> onImportFromFile()
-                                    2 -> {
-                                        sheetType = BottomSheetType.EXPORT_FILE
-                                        textInput = ""
-                                        showSheet = true
-                                    }
-                                    3 -> {
-                                        sheetType = BottomSheetType.IMPORT_CLIPBOARD
-                                        textInput = ""
-                                        showSheet = true
-                                    }
-                                    4 -> {
-                                        sheetType = BottomSheetType.EXPORT_CLIPBOARD
-                                        textInput = ""
-                                        showSheet = true
-                                    }
-                                    5 -> showDtsExportSheet = true
-                                    6 -> onBackupBootImage()
-                                    7 -> onBatchDtbToDts()
-                                }
+            item(key = "screen_title", contentType = "screen_title") {
+                Text(
+                    text = stringResource(R.string.import_export),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+            }
+            items(
+                items = sections,
+                key = { it.id },
+                contentType = { "section_card" }
+            ) { section ->
+                SectionHeader(title = section.title)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        section.actions.forEachIndexed { idx, (actionItem, actionIndex) ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 68.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
                             }
-                        )
+                            ActionListItem(
+                                icon = actionItem.icon,
+                                title = actionItem.title,
+                                description = actionItem.description,
+                                enabled = actionItem.enabled,
+                                onClick = {
+                                    when (actionIndex) {
+                                        0 -> onExportHistory()
+                                        1 -> onImportFromFile()
+                                        2 -> {
+                                            sheetType = BottomSheetType.EXPORT_FILE
+                                            textInput = ""
+                                            showSheet = true
+                                        }
+                                        3 -> {
+                                            sheetType = BottomSheetType.IMPORT_CLIPBOARD
+                                            textInput = ""
+                                            showSheet = true
+                                        }
+                                        4 -> {
+                                            sheetType = BottomSheetType.EXPORT_CLIPBOARD
+                                            textInput = ""
+                                            showSheet = true
+                                        }
+                                        5 -> showDtsExportSheet = true
+                                        6 -> onBackupBootImage()
+                                        7 -> onBatchDtbToDts()
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
-            }
-            
-            // Bottom spacer for navigation bar
-            item {
-                Spacer(Modifier.height(88.dp))
             }
         }
     }
@@ -617,13 +664,13 @@ private fun SectionHeader(
         color = MaterialTheme.colorScheme.primary,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp)
     )
 }
 
 @Composable
 private fun ActionListItem(
-    icon: Painter,
+    icon: ImageVector,
     title: String,
     description: String,
     enabled: Boolean,
@@ -634,21 +681,29 @@ private fun ActionListItem(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         enabled = enabled,
-        color = MaterialTheme.colorScheme.background
+        color = androidx.compose.ui.graphics.Color.Transparent
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                painter = icon,
-                contentDescription = null,
-                modifier = Modifier.size(28.dp),
-                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-            )
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = if (enabled) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = if (enabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -662,6 +717,12 @@ private fun ActionListItem(
                     color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                 )
             }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

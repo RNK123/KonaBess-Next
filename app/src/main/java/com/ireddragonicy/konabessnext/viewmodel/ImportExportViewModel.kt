@@ -62,6 +62,7 @@ class ImportExportViewModel @Inject constructor(
         private const val FDT_MAGIC = 0xD00DFEED.toInt()
         private const val DTBO_TABLE_MAGIC = 0xD7B7AB1E.toInt()
         private const val MIN_DTB_SIZE = 40
+        private val MODEL_PATTERN = java.util.regex.Pattern.compile("model\\s*=\\s*\"([^\"]+)\"")
     }
 
     private data class ExtractedDtb(
@@ -596,19 +597,27 @@ class ImportExportViewModel @Inject constructor(
         val dtbs = deviceRepository.dtbs
         val activeDtbId = deviceRepository.activeDtbId
         val currentDtb = deviceRepository.currentDtb
-        val modelPattern = java.util.regex.Pattern.compile("model\\s*=\\s*\"([^\"]+)\"")
 
         return dtbs.mapNotNull { dtb ->
             try {
                 val file = deviceRepository.getDtsFile(dtb.id)
                 if (!file.exists()) return@mapNotNull null
 
-                val firstLines = file.bufferedReader().use { reader ->
-                    buildString { repeat(30) { reader.readLine()?.let { appendLine(it) } ?: return@repeat } }
+                var modelName = ""
+                var lineCount = 0
+                file.bufferedReader().use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        if (lineCount < 30 && modelName.isEmpty()) {
+                            val matcher = MODEL_PATTERN.matcher(line)
+                            if (matcher.find()) {
+                                modelName = matcher.group(1) ?: ""
+                            }
+                        }
+                        lineCount++
+                        line = reader.readLine()
+                    }
                 }
-                val modelMatcher = modelPattern.matcher(firstLines)
-                val modelName = if (modelMatcher.find()) modelMatcher.group(1) ?: "" else ""
-                val lineCount = file.bufferedReader().useLines { it.count() }
 
                 DtsFileInfo(
                     index = dtb.id, file = file, fileName = file.name, chipName = dtb.type.name,

@@ -3,12 +3,14 @@ package com.ireddragonicy.konabessnext.ui.compose
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -18,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ireddragonicy.konabessnext.R
 import com.ireddragonicy.konabessnext.model.Dtb
@@ -94,8 +97,11 @@ private fun HistorySheetContent(history: List<String>) {
             Text(stringResource(R.string.no_recent_edits), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     } else {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(history) { editItem ->
+        LazyColumn(
+            modifier = Modifier.heightIn(max = 460.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            itemsIndexed(history, key = { idx, _ -> idx }) { _, editItem ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
@@ -138,7 +144,11 @@ private fun ChipsetSelectorContent(
 
     if (availablePartitions.isNotEmpty()) {
         val selectedIndex = availablePartitions.indexOf(selectedPartition).coerceAtLeast(0)
-        TabRow(selectedTabIndex = selectedIndex, modifier = Modifier.fillMaxWidth()) {
+        PrimaryTabRow(
+            selectedTabIndex = selectedIndex,
+            containerColor = Color.Transparent,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             availablePartitions.forEachIndexed { index, partition ->
                 Tab(
                     selected = index == selectedIndex,
@@ -161,8 +171,11 @@ private fun ChipsetSelectorContent(
         Spacer(Modifier.height(12.dp))
     }
     
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(dtbs) { dtb ->
+    LazyColumn(
+        modifier = Modifier.heightIn(max = 460.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(dtbs, key = { "${it.partition.name}:${it.id}" }) { dtb ->
             val isOfficial = !dtb.type.id.startsWith("custom") && !dtb.type.id.startsWith("unsupported")
             val isActive = dtb.id >= 0 && dtb.id == activeDtbId
             val isSelected = dtb.id == selectedDtbId
@@ -197,14 +210,16 @@ private fun ChipsetSelectorContent(
                         Text(
                             text = dtb.type.name,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     
                     Row {
                         IconButton(onClick = { onConfigure(dtb.id) }) {
                             Icon(
-                                Icons.Default.Build, 
+                                Icons.Rounded.Tune, 
                                 contentDescription = stringResource(R.string.configure), 
                                 tint = if (isOfficial) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
                             )
@@ -212,7 +227,7 @@ private fun ChipsetSelectorContent(
                         if (dtb.id < 0) {
                             IconButton(onClick = { onDelete(dtb.id) }) {
                                 Icon(
-                                    Icons.Default.Delete,
+                                    Icons.Rounded.DeleteOutline,
                                     contentDescription = stringResource(R.string.delete),
                                     tint = MaterialTheme.colorScheme.error
                                 )
@@ -223,13 +238,13 @@ private fun ChipsetSelectorContent(
             }
         }
         
-        item {
+        item(key = "import_dts") {
             OutlinedButton(
                 onClick = { importLauncher.launch(arrayOf("*/*")) },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.import_dts))
             }
@@ -244,7 +259,7 @@ private fun ActiveBadge() {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
-            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(12.dp), tint = Color.White)
+            Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(12.dp), tint = Color.White)
             Spacer(Modifier.width(4.dp))
             Text(
                 "ACTIVE", 
@@ -265,7 +280,7 @@ private fun OfficialBadge() {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
         ) {
-            Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onTertiary)
+            Icon(Icons.Rounded.Verified, null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onTertiary)
             Spacer(Modifier.width(2.dp))
             Text(
                 "OFFICIAL", 
