@@ -1,8 +1,16 @@
 package com.ireddragonicy.konabessnext.repository
 
 import com.ireddragonicy.konabessnext.core.interfaces.FileDataSource
+import com.ireddragonicy.konabessnext.core.model.DomainResult
+import com.ireddragonicy.konabessnext.domain.CamIspDomainManager
 import com.ireddragonicy.konabessnext.domain.DdrDomainManager
+import com.ireddragonicy.konabessnext.domain.GmuDomainManager
+import com.ireddragonicy.konabessnext.domain.RpmhDomainManager
+import com.ireddragonicy.konabessnext.domain.SdeDomainManager
+import com.ireddragonicy.konabessnext.domain.UfsDomainManager
 import com.ireddragonicy.konabessnext.model.ChipDefinition
+import com.ireddragonicy.konabessnext.model.Dtb
+import com.ireddragonicy.konabessnext.model.TargetPartition
 import com.ireddragonicy.konabessnext.model.dts.DtsNode
 import com.ireddragonicy.konabessnext.utils.DtsTreeHelper
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +55,19 @@ class GpuRepositoryTest {
         historyManager = HistoryManager()
         userMessageManager = com.ireddragonicy.konabessnext.utils.UserMessageManager() // Real instance logic is simple enough
         
-        repository = GpuRepository(dtsFileRepository, gpuDomainManager, ddrDomainManager, historyManager, fakeChipRepository, userMessageManager)
+        repository = GpuRepository(
+            dtsFileRepository = dtsFileRepository,
+            gpuDomainManager = gpuDomainManager,
+            ddrDomainManager = ddrDomainManager,
+            ufsDomainManager = UfsDomainManager(),
+            gmuDomainManager = GmuDomainManager(),
+            camIspDomainManager = CamIspDomainManager(),
+            sdeDomainManager = SdeDomainManager(),
+            rpmhDomainManager = RpmhDomainManager(),
+            historyManager = historyManager,
+            chipRepository = fakeChipRepository,
+            userMessageManager = userMessageManager
+        )
     }
 
     @After
@@ -67,6 +87,7 @@ class GpuRepositoryTest {
             paramKey = "qcom,gpu-freq",
             newValue = "999999999"
         )
+        repository.awaitPendingEdits()
 
         val updatedText = repository.dtsLines.value.joinToString("\n")
         assertTrue(
@@ -76,10 +97,12 @@ class GpuRepositoryTest {
 
         assertTrue("Undo should be available after update", repository.canUndo.value)
         repository.undo()
+        repository.awaitPendingEdits()
         assertEquals("Undo should restore exact original Tuna fixture", tunaLines, repository.dtsLines.value)
 
         assertTrue("Redo should be available after undo", repository.canRedo.value)
         repository.redo()
+        repository.awaitPendingEdits()
         val redoneText = repository.dtsLines.value.joinToString("\n")
         assertTrue(
             "Redo should re-apply edited frequency",
@@ -104,6 +127,7 @@ class GpuRepositoryTest {
         )
 
         repository.addLevel(binIndex = 0, toTop = true)
+        repository.awaitPendingEdits()
         var root = parseCurrentTree()
         var bin0 = gpuDomainManager.findBinNode(root, 0)
             ?: throw AssertionError("Bin 0 missing after addLevel")
@@ -121,6 +145,7 @@ class GpuRepositoryTest {
         )
 
         repository.duplicateLevelAt(binIndex = 0, levelIndex = 1)
+        repository.awaitPendingEdits()
         root = parseCurrentTree()
         bin0 = gpuDomainManager.findBinNode(root, 0)
             ?: throw AssertionError("Bin 0 missing after duplicateLevelAt")
@@ -143,6 +168,7 @@ class GpuRepositoryTest {
         )
 
         repository.deleteLevel(binIndex = 0, levelIndex = 0)
+        repository.awaitPendingEdits()
         root = parseCurrentTree()
         bin0 = gpuDomainManager.findBinNode(root, 0)
             ?: throw AssertionError("Bin 0 missing after deleteLevel")
@@ -202,6 +228,7 @@ class GpuRepositoryTest {
             paramKey = "qcom,gpu-freq",
             newValue = "999999999"
         )
+        repository.awaitPendingEdits()
 
         val updatedText = repository.dtsLines.value.joinToString("\n")
         assertTrue(
@@ -298,7 +325,6 @@ class FakeChipRepository : ChipRepositoryInterface {
     private val _currentChip = MutableStateFlow<ChipDefinition?>(null)
     override val currentChip: StateFlow<ChipDefinition?> = _currentChip.asStateFlow()
 
-    override fun loadDefinitions() {}
     override fun setCurrentChip(chip: ChipDefinition?) { _currentChip.value = chip }
     override fun getChipById(id: String): ChipDefinition? = null
     override fun getLevelsForCurrentChip(): IntArray = IntArray(0)
@@ -306,10 +332,20 @@ class FakeChipRepository : ChipRepositoryInterface {
 }
 
 class FakeDeviceRepository : DeviceRepositoryInterface {
+    private val _selectedPartition = MutableStateFlow(TargetPartition.VENDOR_BOOT)
     override var dtsPath: String? = "fake_path.dts"
+    override val selectedPartition: TargetPartition
+        get() = _selectedPartition.value
+    override val selectedPartitionFlow: StateFlow<TargetPartition> = _selectedPartition.asStateFlow()
+    override val availablePartitions: List<TargetPartition> = TargetPartition.entries
+
     override fun tryRestoreLastChipset(): Boolean = false
     override fun getDtsFile(): File = File("fake_path.dts")
-    override suspend fun getRunTimeGpuFrequencies(): List<Long> = emptyList()
+    override fun setSelectedPartition(partition: TargetPartition) { _selectedPartition.value = partition }
+    override fun getDtbs(partition: TargetPartition): List<Dtb> = emptyList()
+    override suspend fun loadPartitionDtbs(partition: TargetPartition): DomainResult<List<Dtb>> = DomainResult.Success(emptyList())
+    override fun getActiveDtbId(partition: TargetPartition): Int = 0
+    override suspend fun getRunTimeGpuFrequencies(): DomainResult<List<Long>> = DomainResult.Success(emptyList())
 }
 
 class FakeFileDataSource : FileDataSource {

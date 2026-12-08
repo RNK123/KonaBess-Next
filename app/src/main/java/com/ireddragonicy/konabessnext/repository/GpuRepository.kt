@@ -44,6 +44,22 @@ open class GpuRepository @Inject constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val historyDispatcher = Dispatchers.Default.limitedParallelism(1)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val editDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+    @Volatile
+    private var lastEditJob: Job? = null
+
+    private fun launchEdit(block: suspend () -> Unit) {
+        lastEditJob = repoScope.launch(editDispatcher) {
+            block()
+        }
+    }
+
+    internal suspend fun awaitPendingEdits() {
+        lastEditJob?.join()
+    }
+
     private val _bins = MutableStateFlow<List<Bin>>(emptyList())
     val bins: StateFlow<List<Bin>> = _bins.asStateFlow()
 
@@ -234,10 +250,10 @@ open class GpuRepository @Inject constructor(
     }
 
     fun updateParameterInBin(binIndex: Int, levelIndex: Int, paramKey: String, newValue: String, historyDesc: String? = null) {
-        repoScope.launch {
-            val root = getTreeCopy() ?: return@launch
-            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launch
-            val levelNode = gpuDomainManager.findLevelNode(binNode, levelIndex) ?: return@launch
+        launchEdit {
+            val root = getTreeCopy() ?: return@launchEdit
+            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launchEdit
+            val levelNode = gpuDomainManager.findLevelNode(binNode, levelIndex) ?: return@launchEdit
 
             setPropertyPreservingFormat(levelNode, paramKey, newValue)
             commitTreeChanges(historyDesc ?: "Update $paramKey to $newValue (Bin $binIndex, Lvl $levelIndex)", root)
@@ -245,12 +261,12 @@ open class GpuRepository @Inject constructor(
     }
     
     fun deleteLevel(binIndex: Int, levelIndex: Int) {
-        repoScope.launch {
-            val root = getTreeCopy() ?: return@launch
-            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launch
-            val levelNode = gpuDomainManager.findLevelNode(binNode, levelIndex) ?: return@launch
+        launchEdit {
+            val root = getTreeCopy() ?: return@launchEdit
+            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launchEdit
+            val levelNode = gpuDomainManager.findLevelNode(binNode, levelIndex) ?: return@launchEdit
 
-            if (!binNode.children.remove(levelNode)) return@launch
+            if (!binNode.children.remove(levelNode)) return@launchEdit
             levelNode.parent = null
 
             renumberLevelNodes(binNode)
@@ -260,11 +276,11 @@ open class GpuRepository @Inject constructor(
     }
     
     fun addLevel(binIndex: Int, toTop: Boolean) {
-        repoScope.launch {
-            val root = getTreeCopy() ?: return@launch
-            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launch
+        launchEdit {
+            val root = getTreeCopy() ?: return@launchEdit
+            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launchEdit
             val levelNodes = getLevelNodes(binNode)
-            if (levelNodes.isEmpty()) return@launch
+            if (levelNodes.isEmpty()) return@launchEdit
 
             val validLevelNodes = levelNodes.filter { (it.getLongValue("qcom,gpu-freq") ?: 0L) > 0L }
             val activeNodes = if (validLevelNodes.isNotEmpty()) validLevelNodes else levelNodes
@@ -297,12 +313,12 @@ open class GpuRepository @Inject constructor(
     }
 
     fun duplicateLevelAt(binIndex: Int, levelIndex: Int) {
-        repoScope.launch {
-            val root = getTreeCopy() ?: return@launch
-            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launch
-            val levelNode = gpuDomainManager.findLevelNode(binNode, levelIndex) ?: return@launch
+        launchEdit {
+            val root = getTreeCopy() ?: return@launchEdit
+            val binNode = gpuDomainManager.findBinNode(root, binIndex) ?: return@launchEdit
+            val levelNode = gpuDomainManager.findLevelNode(binNode, levelIndex) ?: return@launchEdit
             val insertionIndex = binNode.children.indexOf(levelNode)
-            if (insertionIndex == -1) return@launch
+            if (insertionIndex == -1) return@launchEdit
 
             val copiedNode = levelNode.deepCopy()
             binNode.children.add(insertionIndex + 1, copiedNode)
@@ -360,8 +376,8 @@ open class GpuRepository @Inject constructor(
 
     private suspend fun ensureParsedTree(): DtsNode? {
         _parsedTree.value?.let { return it }
-        treeParseJob?.join()
-        _parsedTree.value?.let { return it }
+        treeParseJob?.cancel()
+        treeParseJob = null
         val currentLines = _dtsLines.value
         if (currentLines.isEmpty()) return null
 
@@ -372,22 +388,22 @@ open class GpuRepository @Inject constructor(
         return parsedRoot
     }
 
-    private fun commitTreeChanges(description: String, mutatedRoot: DtsNode) {
-        repoScope.launch(Dispatchers.Default) {
-            val newText = DtsTreeHelper.generate(mutatedRoot)
-            val newLines = newText.split("\n")
-            val newBins = gpuDomainManager.parseBins(newLines)
-            val newOpps = gpuDomainManager.parseOpps(newLines)
-            
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                if (newLines != _dtsLines.value) {
-                    updateContentInternal(newLines, description, addToHistory = true, reparseTree = false, reparseBins = false)
-                }
-                _parsedTree.value = mutatedRoot
-                _bins.value = newBins
-                _opps.value = newOpps
+    private suspend fun commitTreeChanges(description: String, mutatedRoot: DtsNode) {
+        val newText = DtsTreeHelper.generate(mutatedRoot)
+        val newLines = newText.split("\n")
+        val newBins = gpuDomainManager.parseBins(newLines)
+        val newOpps = gpuDomainManager.parseOpps(newLines)
+
+        val oldLines = _dtsLines.value
+        if (newLines != oldLines) {
+            withContext(historyDispatcher) {
+                historyManager.snapshot(oldLines, newLines, description)
             }
+            updateContentInternal(newLines, description, addToHistory = false, reparseTree = false, reparseBins = false)
         }
+        _parsedTree.value = mutatedRoot
+        _bins.value = newBins
+        _opps.value = newOpps
     }
 
     private fun getLevelNodes(binNode: DtsNode): List<DtsNode> {
@@ -581,8 +597,8 @@ open class GpuRepository @Inject constructor(
     )
 
     fun batchUpdateParameters(updates: List<ParameterUpdate>, description: String = "Batch Update") {
-        repoScope.launch {
-            val root = getTreeCopy() ?: return@launch
+        launchEdit {
+            val root = getTreeCopy() ?: return@launchEdit
             var anyChanged = false
             
             updates.forEach { update ->
@@ -669,7 +685,7 @@ open class GpuRepository @Inject constructor(
     }
 
     override fun undo() {
-        repoScope.launch(historyDispatcher) {
+        lastEditJob = repoScope.launch(historyDispatcher) {
             val current = _dtsLines.value
             val reverted = historyManager.undo(current)
             if (reverted != null) {
@@ -679,7 +695,7 @@ open class GpuRepository @Inject constructor(
     }
 
     override fun redo() {
-        repoScope.launch(historyDispatcher) {
+        lastEditJob = repoScope.launch(historyDispatcher) {
             val current = _dtsLines.value
             val reverted = historyManager.redo(current)
             if (reverted != null) {

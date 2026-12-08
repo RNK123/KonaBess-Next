@@ -65,7 +65,7 @@ class GpuRepositoryOnlyIfExistsTest {
             ),
             "Curve Editor Update"
         )
-        delay(300)
+        repo.awaitPendingEdits()
 
         val updated = repo.dtsLines.value.joinToString("\n")
         assertTrue(updated.contains("0x47868c00")) // 1200000000 in hex

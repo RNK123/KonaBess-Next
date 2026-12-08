@@ -92,8 +92,9 @@ class DeviceRepositoryTest {
     fun testWriteBootImage_ReturnsIoErrorIfImageTooLarge() = runTest {
         // Given
         val testDir = File("build/tmp/test_files")
-        testDir.mkdirs()
-        val bootNew = File(testDir, "boot_new.img")
+        val vbootDir = File(testDir, "partitions/vendor_boot")
+        vbootDir.mkdirs()
+        val bootNew = File(vbootDir, "boot_new.img")
         bootNew.writeBytes(ByteArray(1024)) // 1024 bytes
         
         every { fileDataSource.getFilesDir() } returns testDir
@@ -105,8 +106,11 @@ class DeviceRepositoryTest {
         // Mock execution of dd to get boot image (prefetch) and the write command
         coEvery { shellRepository.execAndCheck(any()) } returns true
         
-        // Mock blockdev returning a SMALLER size(e.g. 512 bytes)
-        coEvery { shellRepository.execForOutput(any()) } returns listOf("512")
+        // Mock partition probe and blockdev returning a SMALLER size (512 bytes)
+        coEvery { shellRepository.execForOutput(match { it.contains("VENDOR_BOOT=") }) } returns listOf(
+            "VENDOR_BOOT=/dev/block/bootdevice/by-name/vendor_boot_a"
+        )
+        coEvery { shellRepository.execForOutput(match { it.contains("blockdev") }) } returns listOf("512")
 
         // First we must ensure bootName is set.
         val getBootResult = deviceRepository.getBootImage()
@@ -125,7 +129,7 @@ class DeviceRepositoryTest {
         )
 
         // Cleanup
-        bootNew.delete()
+        testDir.deleteRecursively()
     }
 
     @Test

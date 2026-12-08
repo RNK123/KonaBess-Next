@@ -87,7 +87,7 @@ class ReproTest {
         println("Scanner Result: isValid=\${scannerResult.isValid}, maxLevels=\${scannerResult.maxLevels}, detectedModel=\${scannerResult.detectedModel}")
         
         assert(scannerResult.isValid)
-        assertEquals(2, scannerResult.levelCount)
+        assertEquals(2, scannerResult.maxLevels)
     }
 
     fun createTempFileWithContent(content: String): File {

@@ -1116,7 +1116,14 @@ open class DeviceRepository @Inject constructor(
             }
             activeDtbIdByPartition[partition] = -1
 
-            val count = getDtbCount(partition)
+            val dtsEntries = workDir.listFiles { _, name -> name.endsWith(".dts") }
+                ?.mapNotNull { file ->
+                    file.name.removeSuffix(".dts").toIntOrNull()?.let { idx -> idx to file }
+                }
+                ?.sortedBy { it.first }
+                .orEmpty()
+            val count = dtsEntries.size
+            dtbNumByPartition[partition] = count
             var parseFailures = 0
 
             data class ScannedEntry(
@@ -1130,9 +1137,8 @@ open class DeviceRepository @Inject constructor(
             )
 
             val scannedEntries = coroutineScope {
-                (0 until count).map { i ->
+                dtsEntries.map { (i, dtsFile) ->
                     async(Dispatchers.Default) {
-                        val dtsFile = File(workDir, "$i.dts")
                         if (!dtsFile.exists()) return@async null
                         try {
                             val content = readFileToString(dtsFile)
@@ -1145,7 +1151,7 @@ open class DeviceRepository @Inject constructor(
                             }
 
                             Log.d(TAG, "Running smart detection for DTB $i...")
-                            val scanResult = DtsScanner.scanContent(content, i)
+                            val scanResult = DtsScanner.scanContent(content, i, runtimeGpuModel = runtimeGpuModel)
                             val def = if (scanResult.isValid) {
                                 DtsScanner.toChipDefinition(scanResult)
                             } else {
@@ -1184,7 +1190,7 @@ open class DeviceRepository @Inject constructor(
                     )
 
                 if (bootMatchValid) {
-                    activeDtbIdByPartition[partition] = bootMatchedEntry!!.index
+                    activeDtbIdByPartition[partition] = bootMatchedEntry.index
                 } else {
                     val genericCompatibles = setOf("qcom,mtp", "qcom,qrd", "qcom,idp", "qcom,cdp")
                     var bestIndex = -1

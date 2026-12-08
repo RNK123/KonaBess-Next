@@ -91,7 +91,11 @@ object DtsScanner {
             if (node.name.contains("kgsl-3d0") || compat.contains("qcom,kgsl-3d0") || node.name.contains("gpu@") || compat.contains("adreno")) {
                 gpuNode = node
                 gpuNodeName = node.name
-                gpuCompatible = compat.replace("\"", "").replace(";", "").trim()
+                gpuCompatible = Regex("\"([^\"]+)\"").findAll(compat)
+                    .map { it.groupValues[1].trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(", ")
+                    .ifEmpty { compat.replace("\"", "").replace(";", "").trim() }
                 gpuModel = node.getProperty("qcom,gpu-model")?.originalValue
                     ?.replace("\"", "")?.replace(";", "")?.trim()
                 chipId = node.getProperty("qcom,chipid")?.originalValue
