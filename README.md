@@ -1,4 +1,8 @@
-# KonaBess Next
+<p align="center">
+  <img src="assets/logo.svg" alt="KonaBess Next logo" width="112" height="112">
+</p>
+
+<h1 align="center">KonaBess Next</h1>
 
 ![Banner](https://capsule-render.vercel.app/api?type=waving&color=FF3333&height=220&section=header&text=KonaBess%20Next&fontSize=70&fontColor=ffffff&desc=Snapdragon%20GPU%20Frequency%20&%20Voltage%20Tuner&descAlignY=65&descAlign=50)
 
