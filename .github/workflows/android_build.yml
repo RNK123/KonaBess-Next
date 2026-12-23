@@ -83,14 +83,15 @@ jobs:
             -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }} \
             --stacktrace
         else
-          echo "Using debug signing for release build."
+          # Do not inject android.injected.signing.* here. Those properties create
+          # AGP's externalOverride config, which requires the keystore file to
+          # already exist. Fresh GitHub-hosted runners have no ~/.android/debug.keystore.
+          # Omitting injection lets app/build.gradle fall back to signingConfigs.debug,
+          # and AGP generates the debug keystore automatically.
+          echo "No SIGNING_KEY secret found. Building release with Gradle debug signing."
           ./gradlew assembleRelease \
             -PciVersionName="${{ steps.version.outputs.version }}" \
             -PciVersionCode="${{ steps.version.outputs.code }}" \
-            -Pandroid.injected.signing.store.file=$HOME/.android/debug.keystore \
-            -Pandroid.injected.signing.store.password=android \
-            -Pandroid.injected.signing.key.alias=androiddebugkey \
-            -Pandroid.injected.signing.key.password=android \
             --stacktrace
         fi
 
