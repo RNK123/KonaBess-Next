@@ -137,9 +137,23 @@ jobs:
           process_apks "app/build/outputs/apk/release" "release"
         fi
 
+    # secrets cannot be referenced in `if:`; expose a non-secret flag instead.
+    - name: Check VirusTotal API key
+      id: vt_key
+      if: github.event_name == 'push'
+      env:
+        VT_API_KEY: ${{ secrets.VT_API_KEY }}
+      run: |
+        if [ -n "$VT_API_KEY" ]; then
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+          echo "VT_API_KEY is not set; skipping VirusTotal scan."
+        fi
+
     - name: VirusTotal Scan
       id: virustotal
-      if: github.event_name == 'push'
+      if: github.event_name == 'push' && steps.vt_key.outputs.configured == 'true'
       uses: crazy-max/ghaction-virustotal@v4
       with:
         vt_api_key: ${{ secrets.VT_API_KEY }}
@@ -149,25 +163,37 @@ jobs:
 
     - name: Parse VirusTotal Results
       id: vt_parsed
-      if: github.event_name == 'push' && steps.virustotal.outputs.analysis != ''
+      if: github.event_name == 'push'
       shell: bash
+      env:
+        ANALYSIS: ${{ steps.virustotal.outputs.analysis }}
+        VERSION: ${{ steps.version.outputs.version }}
+        REPO: ${{ github.repository }}
+        VT_CONFIGURED: ${{ steps.vt_key.outputs.configured }}
       run: |
-        ANALYSIS="${{ steps.virustotal.outputs.analysis }}"
-        VERSION="${{ steps.version.outputs.version }}"
-        REPO="${{ github.repository }}"
+        set -euo pipefail
         TAG="v${VERSION}"
-        
+
+        TABLE=""
+        if [ -z "${ANALYSIS}" ]; then
+          if [ "${VT_CONFIGURED}" != "true" ]; then
+            TABLE+="VirusTotal scan skipped because \`VT_API_KEY\` is not configured.\n\n"
+          else
+            TABLE+="VirusTotal scan results were unavailable.\n\n"
+          fi
+        fi
+
         # Initialize table header
-        TABLE="| Type | Architecture | Size | Download | VirusTotal |\n"
+        TABLE+="| Type | Architecture | Size | Download | VirusTotal |\n"
         TABLE+="|------|--------------|------|----------|------------|\n"
-        
-        # Parse each entry
-        IFS=',' read -ra ENTRIES <<< "$ANALYSIS"
-        for entry in "${ENTRIES[@]}"; do
-          FILEPATH=$(echo "$entry" | cut -d'=' -f1)
-          URL=$(echo "$entry" | cut -d'=' -f2-)
+
+        append_row() {
+          local FILEPATH="$1"
+          local URL="$2"
+          local FILENAME SIZE SIZE_BYTES SIZE_MB TYPE ARCH DOWNLOAD_URL VT_CELL
+
           FILENAME=$(basename "$FILEPATH")
-          
+
           # Get file size
           if [ -f "$FILEPATH" ]; then
             SIZE_BYTES=$(stat -c%s "$FILEPATH" 2>/dev/null || stat -f%z "$FILEPATH" 2>/dev/null || echo "0")
@@ -176,29 +202,51 @@ jobs:
           else
             SIZE="N/A"
           fi
-          
+
           # Determine type (Release/Debug)
           TYPE="Debug"
           if [[ "$FILENAME" == *"-release"* ]]; then
             TYPE="Release"
           fi
-          
+
           # Extract architecture
           ARCH="universal"
           if [[ "$FILENAME" == *"arm64-v8a"* ]]; then ARCH="arm64-v8a"; fi
           if [[ "$FILENAME" == *"armeabi-v7a"* ]]; then ARCH="armeabi-v7a"; fi
           if [[ "$FILENAME" == *"x86_64"* ]]; then ARCH="x86_64"; fi
           if [[ "$FILENAME" == *"x86"* && "$FILENAME" != *"x86_64"* ]]; then ARCH="x86"; fi
-          
+
           # Generate download URL
           DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${FILENAME}"
-          
-          TABLE+="| $TYPE | $ARCH | $SIZE | [Download]($DOWNLOAD_URL) | [Scan]($URL) |\n"
-        done
-        
-        echo "table<<EOF" >> $GITHUB_OUTPUT
-        echo -e "$TABLE" >> $GITHUB_OUTPUT
-        echo "EOF" >> $GITHUB_OUTPUT
+
+          if [ -n "$URL" ]; then
+            VT_CELL="[Scan]($URL)"
+          else
+            VT_CELL="Skipped"
+          fi
+
+          TABLE+="| $TYPE | $ARCH | $SIZE | [Download]($DOWNLOAD_URL) | $VT_CELL |\n"
+        }
+
+        if [ -n "${ANALYSIS}" ]; then
+          # Parse each VirusTotal entry
+          IFS=',' read -ra ENTRIES <<< "$ANALYSIS"
+          for entry in "${ENTRIES[@]}"; do
+            FILEPATH=$(echo "$entry" | cut -d'=' -f1)
+            URL=$(echo "$entry" | cut -d'=' -f2-)
+            append_row "$FILEPATH" "$URL"
+          done
+        else
+          # Fall back to local APKs so the release notes still list downloads.
+          shopt -s nullglob
+          for FILEPATH in app/build/outputs/apk/release/*.apk app/build/outputs/apk/debug/*.apk; do
+            append_row "$FILEPATH" ""
+          done
+        fi
+
+        echo "table<<EOF" >> "$GITHUB_OUTPUT"
+        echo -e "$TABLE" >> "$GITHUB_OUTPUT"
+        echo "EOF" >> "$GITHUB_OUTPUT"
 
     - name: Create Release
       if: github.event_name == 'push'
@@ -234,7 +282,7 @@ jobs:
           
           ## Downloads and Security Scan
           
-          ${{ steps.vt_parsed.outputs.table }}
+          ${{ steps.vt_parsed.outputs.table || 'VirusTotal scan skipped because VT_API_KEY is not configured.' }}
           
           ---
           
