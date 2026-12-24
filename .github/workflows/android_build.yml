@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [ main, master ]
 
+# Default GITHUB_TOKEN is read-only on this repository, which makes
+# Create Release fail with 403 after the APKs are built.
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build and Release
