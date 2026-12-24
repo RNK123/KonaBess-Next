@@ -10,6 +10,9 @@ jobs:
   build:
     name: Build and Release
     runs-on: ubuntu-latest
+    # Forks default GITHUB_TOKEN to read-only; creating a release needs write.
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout code
